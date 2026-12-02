@@ -961,6 +961,33 @@ class HikerBackend(OSINTBackend):
         except (ValueError, TypeError) as exc:
             raise self._record_drift(SchemaDrift(endpoint, str(exc))) from None
 
+    async def get_post_v2(self, pk: str) -> Post:
+        """Fetch raw v2 media payload for maximum-resolution candidates/video versions."""
+        endpoint = "media_info_by_id_v2"
+        try:
+            payload = await self._call(lambda: self._client.media_info_by_id_v2(id=pk))
+        except _NotFoundError as exc:
+            self._raise_not_found(PostNotFound(pk), exc)
+
+        raw: Any = payload
+        if isinstance(raw, dict):
+            if isinstance(raw.get("response"), dict):
+                raw = raw["response"]
+            if isinstance(raw.get("media_or_ad"), dict):
+                raw = raw["media_or_ad"]
+            elif isinstance(raw.get("items"), list) and raw["items"]:
+                first = raw["items"][0]
+                if isinstance(first, dict):
+                    raw = first.get("media") if isinstance(first.get("media"), dict) else first
+        if not isinstance(raw, dict):
+            raise self._record_drift(SchemaDrift(endpoint, "media"))
+        try:
+            return map_post(raw)
+        except SchemaDrift as exc:
+            raise self._record_drift(exc) from None
+        except (ValueError, TypeError) as exc:
+            raise self._record_drift(SchemaDrift(endpoint, str(exc))) from None
+
     # ---------------------------------------------------------------- /place
 
     async def search_places(self, query: str, *, limit: int = 20) -> list[Place]:

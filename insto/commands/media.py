@@ -146,12 +146,14 @@ async def _emit_posts(
         return posts
 
     ctx.print(render_media_grid(posts, title=title))
-    saved: list[Path] = []
-    for post in posts:
-        paths = await ctx.facade.download_post_media(post)
-        saved.extend(paths)
-        for path in paths:
-            ctx.print(f"saved {path}")
+    saved = await ctx.facade.download_posts_media(
+        posts,
+        skip_existing=ctx.skip_existing,
+        save_metadata=ctx.save_meta,
+        upgrade_hq=ctx.hq,
+    )
+    for path in saved:
+        ctx.print(f"saved {path}")
     return saved
 
 
@@ -189,7 +191,11 @@ async def stories_cmd(ctx: CommandContext, username: str) -> Any:
 
     saved: list[Path] = []
     for story in stories:
-        path = await ctx.facade.download_story(story)
+        path = await ctx.facade.download_story(
+            story,
+            skip_existing=ctx.skip_existing,
+            save_metadata=ctx.save_meta,
+        )
         saved.append(path)
         ctx.print(f"saved {path}")
     return saved
@@ -248,7 +254,12 @@ async def highlights_cmd(ctx: CommandContext, username: str) -> Any:
 
     saved: list[Path] = []
     for item in items:
-        path = await ctx.facade.download_highlight_item(item, owner_username=username)
+        path = await ctx.facade.download_highlight_item(
+            item,
+            owner_username=username,
+            skip_existing=ctx.skip_existing,
+            save_metadata=ctx.save_meta,
+        )
         saved.append(path)
         ctx.print(f"saved {path}")
     return saved

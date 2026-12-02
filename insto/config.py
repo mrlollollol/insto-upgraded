@@ -36,6 +36,10 @@ ENV_THEME = "INSTO_THEME"
 ENV_AIOGRAPI_USERNAME = "AIOGRAPI_USERNAME"
 ENV_AIOGRAPI_PASSWORD = "AIOGRAPI_PASSWORD"
 ENV_AIOGRAPI_TOTP = "AIOGRAPI_TOTP_SEED"
+ENV_SKIP_EXISTING = "INSTO_SKIP_EXISTING"
+ENV_SAVE_METADATA = "INSTO_SAVE_METADATA"
+ENV_DOWNLOAD_CONCURRENCY = "INSTO_DOWNLOAD_CONCURRENCY"
+ENV_HQ_UPGRADE = "INSTO_HQ_UPGRADE"
 BACKEND_HIKERAPI = "hikerapi"
 LEGACY_BACKEND_HIKER = "hiker"
 BACKEND_AIOGRAPI = "aiograpi"
@@ -106,6 +110,32 @@ class Config:
     )
     sources: dict[str, Origin] = field(default_factory=dict)
     watch_webhook_url: str | None = None
+    skip_existing: bool = False
+    save_metadata: bool = False
+    download_concurrency: int = 3
+    hq_media_upgrade: bool = False
+
+
+def _as_bool(value: Any, *, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in {"1", "true", "yes", "on"}:
+            return True
+        if norm in {"0", "false", "no", "off"}:
+            return False
+    return default
+
+
+def _as_concurrency(value: Any, *, default: int = 3) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(10, n))
 
 
 def _check_not_world_readable(path: Path) -> None:
@@ -176,6 +206,8 @@ def load_config(
         hiker_toml = {}
     raw_aio = toml_data.get("aiograpi")
     aio_toml: dict[str, Any] = raw_aio if isinstance(raw_aio, dict) else {}
+    raw_dl = toml_data.get("downloads")
+    dl_toml: dict[str, Any] = raw_dl if isinstance(raw_dl, dict) else {}
 
     sources: dict[str, Origin] = {}
 
@@ -217,6 +249,19 @@ def load_config(
     watch_webhook_url = os.environ.get(ENV_WATCH_WEBHOOK_URL) or None
     sources["watch.webhook_url"] = "env" if watch_webhook_url else "default"
 
+    skip_raw, sources["downloads.skip_existing"] = _pick(
+        cli, "skip_existing", ENV_SKIP_EXISTING, dl_toml.get("skip_existing"), False
+    )
+    meta_raw, sources["downloads.save_metadata"] = _pick(
+        cli, "save_metadata", ENV_SAVE_METADATA, dl_toml.get("save_metadata"), False
+    )
+    conc_raw, sources["downloads.concurrency"] = _pick(
+        cli, "download_concurrency", ENV_DOWNLOAD_CONCURRENCY, dl_toml.get("concurrency"), 3
+    )
+    hq_raw, sources["downloads.hq_upgrade"] = _pick(
+        cli, "hq_media_upgrade", ENV_HQ_UPGRADE, dl_toml.get("hq_upgrade"), False
+    )
+
     # Register the resolved token / proxy with the redaction set so any error
     # message that happens to echo them (SDK exception strings, httpx logs,
     # tracebacks containing constructor args) is scrubbed before reaching
@@ -247,6 +292,10 @@ def load_config(
         aiograpi_totp_seed=aio_totp,
         aiograpi_session_path=aio_session,
         sources=sources,
+        skip_existing=_as_bool(skip_raw, default=False),
+        save_metadata=_as_bool(meta_raw, default=False),
+        download_concurrency=_as_concurrency(conc_raw, default=3),
+        hq_media_upgrade=_as_bool(hq_raw, default=False),
     )
 
 
@@ -305,6 +354,10 @@ def effective_config_report(config: Config) -> list[dict[str, Any]]:
         "aiograpi.password": config.aiograpi_password,
         "aiograpi.totp_seed": config.aiograpi_totp_seed,
         "aiograpi.session_path": str(config.aiograpi_session_path),
+        "downloads.skip_existing": config.skip_existing,
+        "downloads.save_metadata": config.save_metadata,
+        "downloads.concurrency": config.download_concurrency,
+        "downloads.hq_upgrade": config.hq_media_upgrade,
     }
     rows: list[dict[str, Any]] = []
     for key, value in snapshot.items():

@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import json
+import os
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -33,10 +36,15 @@ from typing import IO, TYPE_CHECKING, Any, Literal
 import httpx
 
 from insto.backends._base import OSINTBackend
-from insto.backends._cdn import DEFAULT_BYTE_BUDGET as CDN_PER_RESOURCE_BUDGET
-from insto.backends._cdn import stream_to_file
+from insto.backends._cdn import (
+    ALLOWED_EXTENSIONS,
+    stream_to_file,
+)
+from insto.backends._cdn import (
+    DEFAULT_BYTE_BUDGET as CDN_PER_RESOURCE_BUDGET,
+)
 from insto.config import Config
-from insto.exceptions import BackendError
+from insto.exceptions import AuthInvalid, BackendError, QuotaExhausted
 from insto.models import (
     Comment,
     DirectMessage,
@@ -553,38 +561,162 @@ class OsintFacade:
 
     # -------------------------------------------------------------- downloads
 
-    async def download_propic(self, profile: Profile) -> Path | None:
+    async def _maybe_upgrade_post(self, post: Post, *, upgrade_hq: bool) -> Post:
+        if not upgrade_hq:
+            return post
+        getter = getattr(self.backend, "get_post_v2", None)
+        if not callable(getter):
+            return post
+        try:
+            upgraded = await getter(post.pk)
+            if isinstance(upgraded, Post) and upgraded.media_urls:
+                return upgraded
+        except (AuthInvalid, QuotaExhausted):
+            raise
+        except BackendError:
+            pass
+        return post
+
+    async def _stream_or_skip(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        taken_at: float | int | None = None,
+        skip_existing: bool | None = None,
+    ) -> Path:
+        use_skip = self.config.skip_existing if skip_existing is None else skip_existing
+        if use_skip:
+            existing = _find_existing_media(dest)
+            if existing is not None:
+                return existing
+        return await self._stream(url, dest, taken_at=taken_at)
+
+    async def download_propic(
+        self,
+        profile: Profile,
+        *,
+        skip_existing: bool | None = None,
+        save_metadata: bool | None = None,
+    ) -> Path | None:
         """Download a profile's avatar into `<output>/<user>/propic/<pk>.<ext>`."""
         if not profile.avatar_url:
             return None
         dest_dir = self._media_dir(profile.username, "propic")
-        return await self._stream(profile.avatar_url, dest_dir / _safe_pk(profile.pk))
+        base = dest_dir / _safe_pk(profile.pk)
+        path = await self._stream_or_skip(
+            profile.avatar_url,
+            base,
+            skip_existing=skip_existing,
+        )
+        use_meta = self.config.save_metadata if save_metadata is None else save_metadata
+        if use_meta:
+            _write_sidecar_metadata(base, dataclasses.asdict(profile))
+        return path
 
-    async def download_post_media(self, post: Post) -> list[Path]:
+    async def download_post_media(
+        self,
+        post: Post,
+        *,
+        skip_existing: bool | None = None,
+        save_metadata: bool | None = None,
+        upgrade_hq: bool | None = None,
+    ) -> list[Path]:
         """Download every media URL of `post` into `<output>/<owner>/posts/`."""
-        owner = post.owner_username or "_"
+        use_hq = self.config.hq_media_upgrade if upgrade_hq is None else upgrade_hq
+        resolved = await self._maybe_upgrade_post(post, upgrade_hq=use_hq)
+        owner = resolved.owner_username or "_"
         dest_dir = self._media_dir(owner, "posts")
-        pk = _safe_pk(post.pk)
+        pk = _safe_pk(resolved.pk)
         out: list[Path] = []
-        for idx, url in enumerate(post.media_urls):
+        for idx, url in enumerate(resolved.media_urls):
             base = dest_dir / (pk if idx == 0 else f"{pk}_{idx}")
-            out.append(await self._stream(url, base, taken_at=post.taken_at))
+            out.append(
+                await self._stream_or_skip(
+                    url,
+                    base,
+                    taken_at=resolved.taken_at,
+                    skip_existing=skip_existing,
+                )
+            )
+        use_meta = self.config.save_metadata if save_metadata is None else save_metadata
+        if use_meta and out:
+            _write_sidecar_metadata(dest_dir / pk, dataclasses.asdict(resolved))
         return out
 
-    async def download_story(self, story: Story) -> Path:
+    async def download_posts_media(
+        self,
+        posts: list[Post],
+        *,
+        skip_existing: bool | None = None,
+        save_metadata: bool | None = None,
+        upgrade_hq: bool | None = None,
+        concurrency: int | None = None,
+    ) -> list[Path]:
+        """Download media for multiple posts with bounded concurrency, preserving post order."""
+        if not posts:
+            return []
+        limit = concurrency if concurrency is not None else self.config.download_concurrency
+        sem = asyncio.Semaphore(max(1, limit))
+
+        async def _download_one(p: Post) -> list[Path]:
+            async with sem:
+                return await self.download_post_media(
+                    p,
+                    skip_existing=skip_existing,
+                    save_metadata=save_metadata,
+                    upgrade_hq=upgrade_hq,
+                )
+
+        groups = await asyncio.gather(*(_download_one(p) for p in posts))
+        saved: list[Path] = []
+        for group in groups:
+            saved.extend(group)
+        return saved
+
+    async def download_story(
+        self,
+        story: Story,
+        *,
+        skip_existing: bool | None = None,
+        save_metadata: bool | None = None,
+    ) -> Path:
         """Download a story into `<output>/<owner>/stories/`."""
         owner = story.owner_username or "_"
         dest_dir = self._media_dir(owner, "stories")
-        return await self._stream(
-            story.media_url, dest_dir / _safe_pk(story.pk), taken_at=story.taken_at
+        base = dest_dir / _safe_pk(story.pk)
+        path = await self._stream_or_skip(
+            story.media_url,
+            base,
+            taken_at=story.taken_at,
+            skip_existing=skip_existing,
         )
+        use_meta = self.config.save_metadata if save_metadata is None else save_metadata
+        if use_meta:
+            _write_sidecar_metadata(base, dataclasses.asdict(story))
+        return path
 
-    async def download_highlight_item(self, item: HighlightItem, *, owner_username: str) -> Path:
+    async def download_highlight_item(
+        self,
+        item: HighlightItem,
+        *,
+        owner_username: str,
+        skip_existing: bool | None = None,
+        save_metadata: bool | None = None,
+    ) -> Path:
         """Download a highlight item into `<output>/<owner>/highlights/`."""
         dest_dir = self._media_dir(owner_username, "highlights")
-        return await self._stream(
-            item.media_url, dest_dir / _safe_pk(item.pk), taken_at=item.taken_at
+        base = dest_dir / _safe_pk(item.pk)
+        path = await self._stream_or_skip(
+            item.media_url,
+            base,
+            taken_at=item.taken_at,
+            skip_existing=skip_existing,
         )
+        use_meta = self.config.save_metadata if save_metadata is None else save_metadata
+        if use_meta:
+            _write_sidecar_metadata(base, dataclasses.asdict(item))
+        return path
 
     def _media_dir(self, username: str, kind: str) -> Path:
         cleaned = _safe_path_segment(username.lstrip("@")) or "_"
@@ -681,3 +813,28 @@ def _safe_path_segment(value: str) -> str:
 def _safe_pk(value: str) -> str:
     """Return a filesystem-safe pk segment, substituting `_` if drifted."""
     return _safe_path_segment(value) or "_"
+
+
+def _find_existing_media(dest_base: Path) -> Path | None:
+    """Return an existing non-empty media file matching `<dest_base>.<allowed_ext>`."""
+    for ext in sorted(ALLOWED_EXTENSIONS):
+        candidate = dest_base.with_name(dest_base.name + ext)
+        if candidate.is_file():
+            with contextlib.suppress(OSError):
+                if candidate.stat().st_size > 0:
+                    return candidate
+    return None
+
+
+def _write_sidecar_metadata(dest_base: Path, payload: dict[str, Any]) -> Path:
+    """Atomically write UTF-8 JSON metadata next to downloaded media (`<dest_base>.meta.json`)."""
+    meta_path = dest_base.with_name(dest_base.name + ".meta.json")
+    tmp_path = dest_base.with_name(dest_base.name + ".meta.json.part")
+    data = json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(tmp_path, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, meta_path)
+    return meta_path
