@@ -25,6 +25,10 @@ from tests.fakes import FakeBackend
 def test_parse_cookie_input_and_shortcode_pk() -> None:
     assert parse_cookie_input(None) == {}
     assert parse_cookie_input("abc123token") == {"sessionid": "abc123token"}
+    assert parse_cookie_input("1152522465%3Asecret%3A28") == {
+        "sessionid": "1152522465%3Asecret%3A28",
+        "ds_user_id": "1152522465",
+    }
     parsed = parse_cookie_input("Cookie: csrftoken=csrf999; sessionid=sess888; ds_user_id=42")
     assert parsed == {"csrftoken": "csrf999", "sessionid": "sess888", "ds_user_id": "42"}
     assert shortcode_to_pk("B") == "1"
@@ -269,3 +273,136 @@ async def test_config_and_build_backend_websession_hybrid(
     b2 = _build_backend(cfg_hyb)
     assert isinstance(b2, LiveHybridBackend)
     await b2.aclose()
+
+
+async def test_websession_graphql_fallback_on_rest_429() -> None:
+    from urllib.parse import parse_qs
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/users/web_profile_info/":
+            return httpx.Response(429, text="")
+        if path == "/api/v1/feed/reels_media/":
+            return httpx.Response(500, json={"status": "fail"})
+        if path == "/api/graphql":
+            form = parse_qs(request.content.decode("utf-8"))
+            fn = (form.get("fb_api_req_friendly_name") or [""])[0]
+            if fn == "PolarisAPITopsearchQuery":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "xdt_api__v1__fbsearch__topsearch_connection": {
+                                "users": [{"user": {"pk": "25025320", "username": "instagram"}}]
+                            }
+                        }
+                    },
+                )
+            if fn == "PolarisProfilePageContentQuery":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "user": {
+                                "pk": "25025320",
+                                "username": "instagram",
+                                "full_name": "Instagram",
+                                "follower_count": 680_000_000,
+                                "following_count": 180,
+                                "media_count": 8000,
+                                "is_private": False,
+                                "is_verified": True,
+                                "hd_profile_pic_url_info": {"url": "https://cdn.example/ig_hd.jpg"},
+                            }
+                        }
+                    },
+                )
+            if fn == "PolarisProfilePostsTabContentQuery_connection":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "xdt_api__v1__feed__user_timeline_graphql_connection": {
+                                "edges": [
+                                    {
+                                        "node": {
+                                            "pk": "9001",
+                                            "code": "C9001",
+                                            "taken_at": 1714210800,
+                                            "media_type": 1,
+                                            "image_versions2": {
+                                                "candidates": [
+                                                    {
+                                                        "url": "https://cdn.example/gql_p.jpg",
+                                                        "width": 1080,
+                                                        "height": 1350,
+                                                    }
+                                                ]
+                                            },
+                                        }
+                                    }
+                                ],
+                                "page_info": {"has_next_page": False, "end_cursor": None},
+                            }
+                        }
+                    },
+                )
+            if fn == "PolarisStoriesV3ReelPageStandaloneQuery":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "xdt_api__v1__feed__reels_media": {
+                                "reels_media": [
+                                    {
+                                        "id": "25025320",
+                                        "items": [
+                                            {
+                                                "id": "8801_25025320",
+                                                "taken_at": 1714210800,
+                                                "media_type": 1,
+                                                "image_versions2": {
+                                                    "candidates": [
+                                                        {
+                                                            "url": "https://cdn.example/st.jpg",
+                                                            "width": 1080,
+                                                            "height": 1920,
+                                                        }
+                                                    ]
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                )
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(
+        base_url="https://www.instagram.com",
+        transport=httpx.MockTransport(handler),
+    )
+    backend = WebSessionBackend(
+        cookie="25025320%3Atest%3A28",
+        client=client,
+        min_delay=0.0,
+    )
+    try:
+        prof = await backend.get_profile_by_username("instagram")
+        assert prof.pk == "25025320"
+        assert prof.follower_count == 680_000_000
+        assert prof.avatar_url == "https://cdn.example/ig_hd.jpg"
+
+        posts = [p async for p in backend.iter_user_posts("25025320", limit=3)]
+        assert len(posts) == 1
+        assert posts[0].media_urls == ["https://cdn.example/gql_p.jpg"]
+
+        stories = [s async for s in backend.iter_user_stories("25025320", limit=3)]
+        assert len(stories) == 1
+        assert stories[0].pk == "8801"
+        assert stories[0].media_url == "https://cdn.example/st.jpg"
+    finally:
+        await backend.aclose()
+        await client.aclose()

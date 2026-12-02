@@ -51,6 +51,7 @@ from insto.models import (
 from insto.service.metrics import Metrics, MetricsSnapshot
 
 _IG_APP_ID = "936619743392459"
+_ASBD_ID = "129477"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -61,6 +62,68 @@ _EMBED_IMG_RE = re.compile(
     re.IGNORECASE,
 )
 _GQL_DATA_RE = re.compile(r'"gql_data"\s*:\s*(\{.*?"shortcode_media".*?\})\s*,\s*"', re.DOTALL)
+_LSD_RE = re.compile(r'"LSD",\[\],\{"token":"([^"]+)"')
+_DTSG_RE = re.compile(r'"DTSGInitialData",\[\],\{"token":"([^"]+)"')
+_JS_URL_RE = re.compile(r'"(https:\\?/\\?/static\.cdninstagram\.com\\?/rsrc\.php[^"]+)"')
+_RELAY_OP_RE = re.compile(
+    r'__d\("([^"]+)_instagramRelayOperation",\[\],\(function\([^)]*\)\{a\.exports="(\d+)"\}'
+)
+
+_DEFAULT_DOC_IDS: dict[str, str] = {
+    "PolarisProfilePageContentQuery": "29609640381972919",
+    "PolarisProfilePostsTabContentQuery_connection": "29278134091844047",
+    "PolarisStoriesV3ReelPageStandaloneQuery": "39989351314045574",
+    "ProfileStoryHighlightsTrayContentQuery_connection": "38168009559465141",
+    "PolarisPostRootQuery": "40999294096328372",
+    "PolarisAPITopsearchQuery": "40560838120170065",
+}
+_RELAY_OP_CACHE: dict[str, str] = dict(_DEFAULT_DOC_IDS)
+_PROFILE_PV_FLAGS: dict[str, bool] = {
+    "__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisShortDramaEnabledrelayprovider": False,
+}
+_POSTS_PV_FLAGS: dict[str, bool] = {
+    "__relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisShortDramaEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisSEOIsCrawlerrelayprovider": False,
+    "__relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisReelsRecoDebugOverlayEnabledrelayprovider": False,
+}
+_POST_ROOT_PV_FLAGS: dict[str, bool] = {
+    "__relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisAdDebugToolEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisShortDramaEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider": False,
+    "__relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider": False,
+}
+
+
+def _derive_ds_user_id(sessionid: str) -> str | None:
+    if "%3a" in sessionid.lower():
+        prefix = sessionid.split("%", 1)[0]
+        return prefix if prefix.isdigit() else None
+    if ":" in sessionid:
+        prefix = sessionid.split(":", 1)[0]
+        return prefix if prefix.isdigit() else None
+    return None
+
+
+def _ensure_pk(raw: dict[str, Any], *, strip_prefix: str = "") -> dict[str, Any]:
+    out = dict(raw)
+    if "pk" not in out or out["pk"] is None:
+        raw_id = str(out.get("id") or "")
+        if strip_prefix and raw_id.startswith(strip_prefix):
+            raw_id = raw_id[len(strip_prefix) :]
+        out["pk"] = raw_id.split("_", 1)[0] if "_" in raw_id else raw_id
+    return out
 
 
 def parse_cookie_input(raw: str | None) -> dict[str, str]:
@@ -72,8 +135,13 @@ def parse_cookie_input(raw: str | None) -> dict[str, str]:
         cleaned = cleaned.split(":", 1)[1].strip()
     if "=" not in cleaned:
         register_secret(cleaned)
-        return {"sessionid": cleaned}
-    cookies: dict[str, str] = {}
+        cookies = {"sessionid": cleaned}
+        uid = _derive_ds_user_id(cleaned)
+        if uid:
+            cookies["ds_user_id"] = uid
+            register_secret(uid)
+        return cookies
+    cookies = {}
     for part in cleaned.split(";"):
         piece = part.strip()
         if not piece or "=" not in piece:
@@ -85,6 +153,11 @@ def parse_cookie_input(raw: str | None) -> dict[str, str]:
             cookies[k] = v
             if k in {"sessionid", "ds_user_id", "csrftoken"}:
                 register_secret(v)
+    if "sessionid" in cookies and "ds_user_id" not in cookies:
+        uid = _derive_ds_user_id(cookies["sessionid"])
+        if uid:
+            cookies["ds_user_id"] = uid
+            register_secret(uid)
     return cookies
 
 
@@ -219,6 +292,11 @@ class WebSessionBackend(OSINTBackend):
         self._min_delay = max(0.0, min_delay)
         self._max_pages = max_pages
         self._rate_lock = asyncio.Lock()
+        self._ctx_lock = asyncio.Lock()
+        self._ctx_ready = False
+        self._prefer_graphql = False
+        self._lsd = ""
+        self._fb_dtsg = ""
         self._last_req_ts = 0.0
         self._metrics = Metrics()
         self._last_error: BaseException | None = None
@@ -230,12 +308,18 @@ class WebSessionBackend(OSINTBackend):
             "User-Agent": _USER_AGENT,
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9",
-            "X-IG-App-ID": _IG_APP_ID,
-            "X-Requested-With": "XMLHttpRequest",
+            "Origin": "https://www.instagram.com",
             "Referer": "https://www.instagram.com/",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "X-IG-App-ID": _IG_APP_ID,
+            "X-ASBD-ID": _ASBD_ID,
+            "X-Requested-With": "XMLHttpRequest",
         }
         if "csrftoken" in self._cookies:
             headers["X-CSRFToken"] = self._cookies["csrftoken"]
+        if self._cookies:
+            headers["Cookie"] = self._cookie_header()
 
         self._owns_client = client is None
         if client is not None:
@@ -244,13 +328,90 @@ class WebSessionBackend(OSINTBackend):
             kwargs: dict[str, Any] = {
                 "base_url": "https://www.instagram.com",
                 "headers": headers,
-                "cookies": self._cookies,
-                "timeout": 15.0,
+                "timeout": 20.0,
                 "follow_redirects": False,
             }
             if proxy:
                 kwargs["proxy"] = proxy
             self._client = httpx.AsyncClient(**kwargs)
+
+    def _cookie_header(self) -> str:
+        return "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+
+    def _sync_client_auth_headers(self) -> None:
+        if not self._owns_client:
+            return
+        if self._cookies:
+            self._client.headers["Cookie"] = self._cookie_header()
+        if self._cookies.get("csrftoken"):
+            self._client.headers["X-CSRFToken"] = self._cookies["csrftoken"]
+        if self._lsd:
+            self._client.headers["X-FB-LSD"] = self._lsd
+
+    async def _ensure_web_context(self, *, force_refresh_ops: bool = False) -> None:
+        if not self._owns_client or not self.has_session:
+            return
+        if self._ctx_ready and not force_refresh_ops:
+            return
+        async with self._ctx_lock:
+            if self._ctx_ready and not force_refresh_ops:
+                return
+            html_headers = {
+                "User-Agent": _USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+            try:
+                if not self._cookies.get("csrftoken"):
+                    r0 = await self._client.get("/", headers=html_headers)
+                    for k in ("csrftoken", "mid"):
+                        if r0.cookies.get(k):
+                            self._cookies[k] = r0.cookies[k]
+                if self._cookies:
+                    html_headers["Cookie"] = self._cookie_header()
+                r1 = await self._client.get("/instagram/", headers=html_headers)
+                for k in ("csrftoken", "mid"):
+                    if r1.cookies.get(k):
+                        self._cookies[k] = r1.cookies[k]
+                if r1.status_code == 200:
+                    txt = r1.text
+                    m_lsd = _LSD_RE.search(txt)
+                    if m_lsd:
+                        self._lsd = m_lsd.group(1)
+                    m_dtsg = _DTSG_RE.search(txt)
+                    if m_dtsg:
+                        self._fb_dtsg = m_dtsg.group(1)
+                    if force_refresh_ops or not all(
+                        k in _RELAY_OP_CACHE for k in _DEFAULT_DOC_IDS
+                    ):
+                        await self._refresh_relay_ops_from_html(txt)
+                self._sync_client_auth_headers()
+                self._ctx_ready = True
+            except httpx.RequestError:
+                # Best-effort bootstrap; caller handles transport errors cleanly.
+                pass
+
+    async def _refresh_relay_ops_from_html(self, html_text: str) -> None:
+        js_urls = sorted(
+            {m.replace("\\/", "/") for m in _JS_URL_RE.findall(html_text) if ".js" in m}
+        )
+        if not js_urls:
+            return
+        sem = asyncio.Semaphore(20)
+        js_hdr = {"User-Agent": _USER_AGENT, "Accept": "*/*"}
+
+        async def _scan(url: str) -> None:
+            async with sem:
+                try:
+                    resp = await self._client.get(url, headers=js_hdr)
+                except httpx.RequestError:
+                    return
+                if resp.status_code != 200:
+                    return
+                for name, qid in _RELAY_OP_RE.findall(resp.text):
+                    _RELAY_OP_CACHE[name] = qid
+
+        await asyncio.gather(*(_scan(u) for u in js_urls[:480]))
 
     @property
     def has_session(self) -> bool:
@@ -272,27 +433,18 @@ class WebSessionBackend(OSINTBackend):
                 await asyncio.sleep(wait + random.uniform(0.05, 0.25))
             self._last_req_ts = time.monotonic()
 
-    async def _get_json(
+    def _parse_json_response(
         self,
-        path: str,
-        *,
-        params: dict[str, Any] | None = None,
-        not_found_exc: Callable[[], BackendError] | None = None,
+        resp: httpx.Response,
+        endpoint: str,
+        elapsed: float,
+        not_found_exc: Callable[[], BackendError] | None,
     ) -> dict[str, Any]:
-        await self._pace()
-        start = time.monotonic()
-        try:
-            resp = await self._client.get(path, params=params)
-        except httpx.RequestError as exc:
-            err: BackendError = Transient(f"Instagram web network error: {exc}")
-            self._metrics.record((time.monotonic() - start) * 1000.0, error=err)
-            self._last_error = err
-            raise err from exc
-
-        elapsed = (time.monotonic() - start) * 1000.0
         if resp.status_code == 404:
             self._metrics.record(elapsed, error=None)
-            err = not_found_exc() if not_found_exc else BackendError("not found on Instagram web")
+            err: BackendError = (
+                not_found_exc() if not_found_exc else BackendError("not found on Instagram web")
+            )
             self._last_error = err
             raise err
         if resp.status_code == 429:
@@ -331,14 +483,14 @@ class WebSessionBackend(OSINTBackend):
         try:
             data = resp.json()
         except ValueError as exc:
-            drift = SchemaDrift(path, "json")
+            drift = SchemaDrift(endpoint, "json")
             self._drift_count += 1
             self._metrics.record(elapsed, error=drift)
             self._last_error = drift
             raise drift from exc
 
         if not isinstance(data, dict):
-            drift = SchemaDrift(path, "dict")
+            drift = SchemaDrift(endpoint, "dict")
             self._drift_count += 1
             self._metrics.record(elapsed, error=drift)
             self._last_error = drift
@@ -355,16 +507,184 @@ class WebSessionBackend(OSINTBackend):
         self._metrics.record(elapsed, error=None)
         return data
 
+    async def _get_json(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        not_found_exc: Callable[[], BackendError] | None = None,
+    ) -> dict[str, Any]:
+        if self.has_session:
+            await self._ensure_web_context()
+        await self._pace()
+        start = time.monotonic()
+        try:
+            resp = await self._client.get(path, params=params)
+        except httpx.RequestError as exc:
+            err: BackendError = Transient(f"Instagram web network error: {exc}")
+            self._metrics.record((time.monotonic() - start) * 1000.0, error=err)
+            self._last_error = err
+            raise err from exc
+        elapsed = (time.monotonic() - start) * 1000.0
+        return self._parse_json_response(resp, path, elapsed, not_found_exc)
+
+    async def _post_graphql(
+        self,
+        friendly_name: str,
+        variables: dict[str, Any],
+        *,
+        not_found_exc: Callable[[], BackendError] | None = None,
+    ) -> dict[str, Any]:
+        await self._ensure_web_context()
+        for attempt in range(2):
+            doc_id = _RELAY_OP_CACHE.get(friendly_name) or _DEFAULT_DOC_IDS.get(friendly_name)
+            if not doc_id:
+                await self._ensure_web_context(force_refresh_ops=True)
+                doc_id = _RELAY_OP_CACHE.get(friendly_name)
+            if not doc_id:
+                raise SchemaDrift(f"graphql:{friendly_name}", "doc_id")
+            await self._pace()
+            start = time.monotonic()
+            form = {
+                "fb_dtsg": self._fb_dtsg,
+                "lsd": self._lsd,
+                "fb_api_caller_class": "RelayModern",
+                "fb_api_req_friendly_name": friendly_name,
+                "variables": json.dumps(variables),
+                "doc_id": doc_id,
+            }
+            try:
+                resp = await self._client.post(
+                    "/api/graphql",
+                    data=form,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+            except httpx.RequestError as exc:
+                err: BackendError = Transient(f"Instagram graphql network error: {exc}")
+                self._metrics.record((time.monotonic() - start) * 1000.0, error=err)
+                self._last_error = err
+                raise err from exc
+
+            elapsed = (time.monotonic() - start) * 1000.0
+            payload = self._parse_json_response(
+                resp, f"/api/graphql:{friendly_name}", elapsed, not_found_exc
+            )
+            errors = payload.get("errors")
+            if isinstance(errors, list) and errors:
+                msg = str(errors[0].get("message") or "")
+                if attempt == 0 and "document with id" in msg.lower():
+                    await self._ensure_web_context(force_refresh_ops=True)
+                    continue
+                if "rate limit" in msg.lower():
+                    raise RateLimited(retry_after=60.0)
+                if payload.get("data") is None:
+                    raise BackendError(f"Instagram GraphQL error ({friendly_name}): {msg}")
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                raise SchemaDrift(f"graphql:{friendly_name}", "data")
+            return data
+        raise SchemaDrift(f"graphql:{friendly_name}", "doc_id")
+
     def _cache_identity(self, pk: str, username: str) -> None:
         self._pk_by_username[username.lower()] = pk
         self._username_by_pk[pk] = username
 
-    async def _web_profile_info(self, username: str) -> dict[str, Any]:
-        payload = await self._get_json(
-            "/api/v1/users/web_profile_info/",
-            params={"username": username},
+    async def _gql_profile_by_pk(self, pk: str) -> dict[str, Any]:
+        variables: dict[str, Any] = {
+            "id": str(pk),
+            "enable_integrity_filters": True,
+            "render_surface": "PROFILE",
+            **_PROFILE_PV_FLAGS,
+        }
+        data = await self._post_graphql(
+            "PolarisProfilePageContentQuery",
+            variables,
+            not_found_exc=lambda: ProfileNotFound(pk),
+        )
+        user = data.get("user")
+        if not isinstance(user, dict) or not user.get("username"):
+            raise ProfileNotFound(pk)
+        norm = _normalize_gql_user(user)
+        self._cache_identity(str(norm.get("pk") or pk), str(norm["username"]))
+        return norm
+
+    async def _gql_resolve_pk(self, username: str) -> str:
+        clean = username.lstrip("@").strip()
+        cached = self._pk_by_username.get(clean.lower())
+        if cached:
+            return cached
+        data = await self._post_graphql(
+            "PolarisAPITopsearchQuery",
+            {"data": {"query": clean, "context": "blended"}},
+        )
+        conn = data.get("xdt_api__v1__fbsearch__topsearch_connection") or {}
+        for entry in conn.get("users") or []:
+            u = entry.get("user") if isinstance(entry, dict) else None
+            if isinstance(u, dict) and str(u.get("username") or "").lower() == clean.lower():
+                pk = str(u.get("pk") or u.get("id") or "")
+                if pk:
+                    self._cache_identity(pk, str(u["username"]))
+                    return pk
+        # Fallback: first edge of user's timeline connection gives owner_id / user.pk
+        post_conn = await self._gql_posts_page(clean, after=None, count=1)
+        for edge in post_conn.get("edges") or []:
+            node = edge.get("node") if isinstance(edge, dict) else None
+            if isinstance(node, dict):
+                raw_owner = node.get("user")
+                owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
+                pk = str(owner.get("pk") or node.get("owner_id") or "")
+                if pk:
+                    self._cache_identity(pk, str(owner.get("username") or clean))
+                    return pk
+        raise ProfileNotFound(clean)
+
+    async def _gql_profile_by_username(self, username: str) -> dict[str, Any]:
+        pk = await self._gql_resolve_pk(username)
+        return await self._gql_profile_by_pk(pk)
+
+    async def _gql_posts_page(
+        self, username: str, *, after: str | None, count: int
+    ) -> dict[str, Any]:
+        variables: dict[str, Any] = {
+            "username": username,
+            "data": {
+                "count": count,
+                "include_feed_media_info": True,
+                "include_relationship_info": True,
+                "latest_besties_reel_media": True,
+                "latest_reel_media": True,
+            },
+            "after": after,
+            "before": None,
+            "first": count,
+            "last": None,
+            "include_multi_captions": False,
+            **_POSTS_PV_FLAGS,
+        }
+        data = await self._post_graphql(
+            "PolarisProfilePostsTabContentQuery_connection",
+            variables,
             not_found_exc=lambda: ProfileNotFound(username),
         )
+        conn = data.get("xdt_api__v1__feed__user_timeline_graphql_connection")
+        if not isinstance(conn, dict):
+            return {"edges": [], "page_info": {}}
+        return conn
+
+    async def _web_profile_info(self, username: str) -> dict[str, Any]:
+        if self._prefer_graphql and self.has_session:
+            return await self._gql_profile_by_username(username)
+        try:
+            payload = await self._get_json(
+                "/api/v1/users/web_profile_info/",
+                params={"username": username},
+                not_found_exc=lambda: ProfileNotFound(username),
+            )
+        except (RateLimited, Transient, BackendError, SchemaDrift) as exc:
+            if isinstance(exc, (AuthInvalid, Banned, ProfileNotFound)) or not self.has_session:
+                raise
+            self._prefer_graphql = True
+            return await self._gql_profile_by_username(username)
         user = (payload.get("data") or {}).get("user")
         if not isinstance(user, dict):
             raise ProfileNotFound(username)
@@ -387,10 +707,18 @@ class WebSessionBackend(OSINTBackend):
 
     async def get_profile(self, pk: str) -> Profile:
         self._require_session("profile_by_id")
-        payload = await self._get_json(
-            f"/api/v1/users/{pk}/info/",
-            not_found_exc=lambda: ProfileNotFound(pk),
-        )
+        if self._prefer_graphql:
+            return map_profile(await self._gql_profile_by_pk(pk))
+        try:
+            payload = await self._get_json(
+                f"/api/v1/users/{pk}/info/",
+                not_found_exc=lambda: ProfileNotFound(pk),
+            )
+        except (RateLimited, Transient, BackendError, SchemaDrift) as exc:
+            if isinstance(exc, (AuthInvalid, Banned, ProfileNotFound)):
+                raise
+            self._prefer_graphql = True
+            return map_profile(await self._gql_profile_by_pk(pk))
         user = payload.get("user") if isinstance(payload.get("user"), dict) else payload
         if not isinstance(user, dict):
             raise ProfileNotFound(pk)
@@ -451,18 +779,56 @@ class WebSessionBackend(OSINTBackend):
             cursor = str(next_c)
         raise PageBudgetExceeded(path, self._max_pages)
 
+    async def _iter_gql_posts(self, pk: str, *, limit: int | None) -> AsyncIterator[Post]:
+        uname = self._username_by_pk.get(pk)
+        if not uname:
+            prof = await self._gql_profile_by_pk(pk)
+            uname = str(prof["username"])
+        target = None if (limit is not None and limit <= 0) else limit
+        cursor: str | None = None
+        yielded = 0
+        for _ in range(self._max_pages):
+            conn = await self._gql_posts_page(uname, after=cursor, count=12)
+            edges = conn.get("edges") or []
+            if not edges and cursor is None:
+                return
+            for edge in edges:
+                node = edge.get("node") if isinstance(edge, dict) else None
+                if not isinstance(node, dict):
+                    continue
+                yield map_post(_ensure_pk(node))
+                yielded += 1
+                if target is not None and yielded >= target:
+                    return
+            page_info = conn.get("page_info") or {}
+            if not page_info.get("has_next_page") or not page_info.get("end_cursor"):
+                return
+            cursor = str(page_info["end_cursor"])
+        raise PageBudgetExceeded("PolarisProfilePostsTabContentQuery_connection", self._max_pages)
+
     async def iter_user_posts(self, pk: str, *, limit: int | None = None) -> AsyncIterator[Post]:
         if self.has_session:
-            async for item in self._iter_v1_items(
-                f"/api/v1/feed/user/{pk}/",
-                items_key="items",
-                cursor_param="max_id",
-                cursor_key="next_max_id",
-                mapper=map_post,
-                limit=limit,
-                extra_params={"count": 12},
-                not_found_exc=lambda: ProfileNotFound(pk),
-            ):
+            if not self._prefer_graphql:
+                yielded_any = False
+                try:
+                    async for item in self._iter_v1_items(
+                        f"/api/v1/feed/user/{pk}/",
+                        items_key="items",
+                        cursor_param="max_id",
+                        cursor_key="next_max_id",
+                        mapper=map_post,
+                        limit=limit,
+                        extra_params={"count": 12},
+                        not_found_exc=lambda: ProfileNotFound(pk),
+                    ):
+                        yielded_any = True
+                        yield item
+                    return
+                except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                    if yielded_any or isinstance(exc, Banned):
+                        raise
+                    self._prefer_graphql = True
+            async for item in self._iter_gql_posts(pk, limit=limit):
                 yield item
             return
         uname = self._username_by_pk.get(pk)
@@ -480,7 +846,7 @@ class WebSessionBackend(OSINTBackend):
                 continue
             yield _normalize_gql_media(node, owner=user)
             yielded += 1
-            if limit is not None and yielded >= limit:
+            if limit is not None and limit > 0 and yielded >= limit:
                 return
 
     async def iter_user_followers(
@@ -528,19 +894,55 @@ class WebSessionBackend(OSINTBackend):
         ):
             yield p
 
+    async def _gql_reels_items(
+        self, reel_id: str, *, is_highlight: bool
+    ) -> list[dict[str, Any]]:
+        data = await self._post_graphql(
+            "PolarisStoriesV3ReelPageStandaloneQuery",
+            {
+                "is_highlight": is_highlight,
+                "media_id": None,
+                "reel_ids_arr": [reel_id],
+                "__relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider": False,
+            },
+        )
+        reels_media = (data.get("xdt_api__v1__feed__reels_media") or {}).get("reels_media") or []
+        if not reels_media or not isinstance(reels_media[0], dict):
+            return []
+        items = reels_media[0].get("items") or []
+        return [_ensure_pk(it) for it in items if isinstance(it, dict)]
+
     async def iter_user_highlights(
         self, pk: str, *, limit: int | None = None
     ) -> AsyncIterator[Highlight]:
         self._require_session("highlights")
-        payload = await self._get_json(
-            f"/api/v1/highlights/{pk}/highlights_tray/",
-            not_found_exc=lambda: ProfileNotFound(pk),
-        )
-        tray = payload.get("tray") or []
+        tray: list[dict[str, Any]] = []
+        used_gql = self._prefer_graphql
+        if not used_gql:
+            try:
+                payload = await self._get_json(
+                    f"/api/v1/highlights/{pk}/highlights_tray/",
+                    not_found_exc=lambda: ProfileNotFound(pk),
+                )
+                tray = [r for r in (payload.get("tray") or []) if isinstance(r, dict)]
+            except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                if isinstance(exc, Banned):
+                    raise
+                used_gql = True
+                self._prefer_graphql = True
+        if used_gql:
+            data = await self._post_graphql(
+                "ProfileStoryHighlightsTrayContentQuery_connection",
+                {"user_id": str(pk)},
+                not_found_exc=lambda: ProfileNotFound(pk),
+            )
+            edges = (data.get("highlights") or {}).get("edges") or []
+            for edge in edges:
+                node = edge.get("node") if isinstance(edge, dict) else None
+                if isinstance(node, dict):
+                    tray.append(_ensure_pk(node, strip_prefix="highlight:"))
         for idx, raw in enumerate(tray):
-            if not isinstance(raw, dict):
-                continue
-            yield map_highlight(raw)
+            yield map_highlight(_ensure_pk(raw, strip_prefix="highlight:"))
             if limit is not None and limit > 0 and idx + 1 >= limit:
                 return
 
@@ -548,21 +950,35 @@ class WebSessionBackend(OSINTBackend):
         self, highlight_id: str, *, limit: int | None = None
     ) -> AsyncIterator[HighlightItem]:
         self._require_session("highlight_items")
-        payload = await self._get_json(
-            "/api/v1/feed/reels_media/",
-            params={"reel_ids": highlight_id},
-            not_found_exc=lambda: PostNotFound(highlight_id),
+        rid = (
+            highlight_id
+            if str(highlight_id).startswith("highlight:")
+            else f"highlight:{highlight_id}"
         )
-        reels = payload.get("reels") or {}
-        reel = reels.get(highlight_id) if isinstance(reels, dict) else None
-        if not isinstance(reel, dict):
-            medias = payload.get("reels_media") or []
-            reel = medias[0] if medias and isinstance(medias[0], dict) else {}
-        items = reel.get("items") or []
+        items: list[dict[str, Any]] = []
+        used_gql = self._prefer_graphql
+        if not used_gql:
+            try:
+                payload = await self._get_json(
+                    "/api/v1/feed/reels_media/",
+                    params={"reel_ids": highlight_id},
+                    not_found_exc=lambda: PostNotFound(highlight_id),
+                )
+                reels = payload.get("reels") or {}
+                reel = reels.get(highlight_id) if isinstance(reels, dict) else None
+                if not isinstance(reel, dict):
+                    medias = payload.get("reels_media") or []
+                    reel = medias[0] if medias and isinstance(medias[0], dict) else {}
+                items = [r for r in (reel.get("items") or []) if isinstance(r, dict)]
+            except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                if isinstance(exc, Banned):
+                    raise
+                used_gql = True
+                self._prefer_graphql = True
+        if used_gql:
+            items = await self._gql_reels_items(rid, is_highlight=True)
         for idx, raw in enumerate(items):
-            if not isinstance(raw, dict):
-                continue
-            yield map_highlight_item(raw, highlight_pk=highlight_id)
+            yield map_highlight_item(_ensure_pk(raw), highlight_pk=highlight_id)
             if limit is not None and limit > 0 and idx + 1 >= limit:
                 return
 
@@ -598,21 +1014,30 @@ class WebSessionBackend(OSINTBackend):
 
     async def iter_user_stories(self, pk: str, *, limit: int | None = None) -> AsyncIterator[Story]:
         self._require_session("stories")
-        payload = await self._get_json(
-            "/api/v1/feed/reels_media/",
-            params={"reel_ids": pk},
-            not_found_exc=lambda: ProfileNotFound(pk),
-        )
-        reels = payload.get("reels") or {}
-        reel = reels.get(str(pk)) if isinstance(reels, dict) else None
-        if not isinstance(reel, dict):
-            medias = payload.get("reels_media") or []
-            reel = medias[0] if medias and isinstance(medias[0], dict) else {}
-        items = reel.get("items") or []
+        items: list[dict[str, Any]] = []
+        used_gql = self._prefer_graphql
+        if not used_gql:
+            try:
+                payload = await self._get_json(
+                    "/api/v1/feed/reels_media/",
+                    params={"reel_ids": pk},
+                    not_found_exc=lambda: ProfileNotFound(pk),
+                )
+                reels = payload.get("reels") or {}
+                reel = reels.get(str(pk)) if isinstance(reels, dict) else None
+                if not isinstance(reel, dict):
+                    medias = payload.get("reels_media") or []
+                    reel = medias[0] if medias and isinstance(medias[0], dict) else {}
+                items = [r for r in (reel.get("items") or []) if isinstance(r, dict)]
+            except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                if isinstance(exc, Banned):
+                    raise
+                used_gql = True
+                self._prefer_graphql = True
+        if used_gql:
+            items = await self._gql_reels_items(str(pk), is_highlight=False)
         for idx, raw in enumerate(items):
-            if not isinstance(raw, dict):
-                continue
-            yield map_story(raw)
+            yield map_story(_ensure_pk(raw))
             if limit is not None and limit > 0 and idx + 1 >= limit:
                 return
 
@@ -646,16 +1071,33 @@ class WebSessionBackend(OSINTBackend):
         self, query: str, *, limit: int | None = None
     ) -> AsyncIterator[User]:
         self._require_session("search_users")
-        payload = await self._get_json(
-            "/api/v1/web/search/topsearch/",
-            params={"query": query},
-        )
+        entries: list[Any] = []
+        used_gql = self._prefer_graphql
+        if not used_gql:
+            try:
+                payload = await self._get_json(
+                    "/api/v1/web/search/topsearch/",
+                    params={"query": query},
+                )
+                entries = list(payload.get("users") or [])
+            except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                if isinstance(exc, Banned):
+                    raise
+                used_gql = True
+                self._prefer_graphql = True
+        if used_gql:
+            data = await self._post_graphql(
+                "PolarisAPITopsearchQuery",
+                {"data": {"query": query, "context": "blended"}},
+            )
+            conn = data.get("xdt_api__v1__fbsearch__topsearch_connection") or {}
+            entries = list(conn.get("users") or [])
         yielded = 0
-        for entry in payload.get("users") or []:
+        for entry in entries:
             u = entry.get("user") if isinstance(entry, dict) else None
             if not isinstance(u, dict):
                 continue
-            yield map_user(u)
+            yield map_user(_ensure_pk(u))
             yielded += 1
             if limit is not None and limit > 0 and yielded >= limit:
                 return
@@ -701,6 +1143,21 @@ class WebSessionBackend(OSINTBackend):
             )
         raise PostNotFound(code)
 
+    async def _gql_post_by_shortcode(self, code: str) -> Post:
+        data = await self._post_graphql(
+            "PolarisPostRootQuery",
+            {
+                "shortcode": code,
+                "include_longform_landscape_cover": False,
+                **_POST_ROOT_PV_FLAGS,
+            },
+            not_found_exc=lambda: PostNotFound(code),
+        )
+        items = (data.get("xdt_api__v1__media__shortcode__web_info") or {}).get("items") or []
+        if not items or not isinstance(items[0], dict):
+            raise PostNotFound(code)
+        return map_post(_ensure_pk(items[0]))
+
     async def get_post_by_ref(self, ref: str) -> Post:
         cleaned = ref.strip()
         if cleaned.isdigit():
@@ -710,7 +1167,12 @@ class WebSessionBackend(OSINTBackend):
             raise PostNotFound(ref)
         if self.has_session:
             pk = shortcode_to_pk(code)
-            return await self.get_post_v2(pk)
+            try:
+                return await self.get_post_v2(pk)
+            except (RateLimited, Transient, AuthInvalid, BackendError, SchemaDrift) as exc:
+                if isinstance(exc, Banned):
+                    raise
+                return await self._gql_post_by_shortcode(code)
         return await self._fetch_embed_post(code)
 
     def get_quota(self) -> Quota:
