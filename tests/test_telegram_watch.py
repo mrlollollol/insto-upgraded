@@ -176,13 +176,13 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
         assert runner.auth.is_authorized(1001)
         assert (tmp_path / "telegram_chats.json").is_file()
 
-        # 3. Profile lookup + inline buttons
+        # 3. Profile lookup + inline buttons (uncompressed avatar document)
         tg_calls.clear()
         await runner.process_update({"message": {"chat": {"id": 1001}, "text": "@alice"}})
-        assert any(m == "sendPhoto" for m, _ in tg_calls)
+        assert any(m == "sendDocument" for m, _ in tg_calls)
         assert any(m == "sendMessage" and "reply_markup" in b for m, b in tg_calls)
 
-        # 4. Direct post URL download
+        # 4. Direct post URL download (uncompressed document)
         tg_calls.clear()
         await runner.process_update(
             {
@@ -192,7 +192,7 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
                 }
             }
         )
-        assert tg_calls[0][0] == "sendPhoto"
+        assert tg_calls[0][0] == "sendDocument"
 
         # 5. Oversized >45MB falls back to signed web link
         tg_calls.clear()
@@ -226,7 +226,7 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
         tg_calls.clear()
         await runner.handle_watch_tick("alice")
         assert any(m == "sendMessage" and "پست جدید" in b.get("text", "") for m, b in tg_calls)
-        assert any(m == "sendPhoto" for m, _ in tg_calls)
+        assert any(m == "sendDocument" for m, _ in tg_calls)
     finally:
         await runner.aclose()
         await tg_client.aclose()

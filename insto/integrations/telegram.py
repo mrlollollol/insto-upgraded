@@ -393,10 +393,11 @@ class TelegramBotRunner:
                 files={"video": (full_name, data_bytes, mime)},
             )
         else:
+            # Deliver images as uncompressed documents so Telegram preserves original CDN bytes.
             await self._tg_call(
-                "sendPhoto",
+                "sendDocument",
                 data={"chat_id": str(chat_id), "caption": cap},
-                files={"photo": (full_name, data_bytes, mime)},
+                files={"document": (full_name, data_bytes, mime)},
             )
 
     async def _send_post(self, chat_id: int, post: Post, *, prefix: str = "") -> None:
