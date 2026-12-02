@@ -26,6 +26,7 @@ from insto.commands._base import (
     CommandContext,
     add_target_arg,
     command,
+    export_tabular,
     resolve_export_dest,
     with_target,
 )
@@ -116,13 +117,8 @@ async def _emit_toplist(
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return result
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _toplist_rows(result),
-            command=command_name,
-            target=result.target,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _toplist_rows(result), command=command_name, target=result.target)
         return result
     if fmt == "maltego":
         ctx.facade.export_maltego(
@@ -240,13 +236,8 @@ async def captions_cmd(ctx: CommandContext, username: str) -> list[Post]:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return posts
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _caption_rows(posts),
-            command="captions",
-            target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _caption_rows(posts), command="captions", target=username)
         return posts
 
     ctx.print(_window_header("Captions", username, window))
@@ -315,13 +306,8 @@ async def likes_cmd(ctx: CommandContext, username: str) -> LikesStats:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return stats
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _likes_rows(stats),
-            command="likes",
-            target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _likes_rows(stats), command="likes", target=username)
         return stats
 
     ctx.print(_window_header("Likes", username, window))

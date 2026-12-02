@@ -69,7 +69,7 @@ async def info_cmd(ctx: CommandContext, username: str) -> tuple[Profile, dict[st
             dest=dest,
         )
     else:
-        ctx.print(render_profile(profile, about))
+        ctx.print(render_profile(profile, about, lang=ctx.lang))
     return profile, about
 
 
@@ -360,7 +360,14 @@ async def pinned_cmd(ctx: CommandContext, username: str) -> list[Post]:
     if not posts:
         ctx.print(f"@{username} has no pinned posts")
         return posts
-    ctx.print(render_media_grid(posts, title=f"pinned posts of @{username} ({len(posts)})"))
+    ctx.print(
+        render_media_grid(
+            posts,
+            title=f"pinned posts of @{username} ({len(posts)})",
+            lang=ctx.lang,
+            calendar=ctx.calendar,
+        )
+    )
     return posts
 
 
