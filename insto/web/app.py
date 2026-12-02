@@ -753,6 +753,12 @@ def create_app(
                 "save_metadata": existing.save_metadata,
                 "concurrency": existing.download_concurrency,
             },
+            "watch": {
+                "max_watches": existing.max_watches,
+            },
+            "web": {
+                "public_url": existing.web_public_url,
+            },
         }
         if token or proxy:
             hiker_sec: dict[str, Any] = {}
