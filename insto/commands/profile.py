@@ -28,7 +28,7 @@ from insto.commands._base import (
     with_target,
 )
 from insto.models import Post, Profile
-from insto.service.facade import _safe_pk
+from insto.service.facade import _safe_pk, _write_sidecar_metadata
 from insto.ui.render import render_profile
 
 
@@ -147,8 +147,11 @@ async def propic_cmd(ctx: CommandContext, username: str) -> Path | None:
         profile.avatar_url,
         dest,
         no_download=ctx.no_download,
+        skip_existing=ctx.skip_existing,
     )
     if out is not None:
+        if ctx.save_meta or (ctx.save_meta is None and ctx.facade.config.save_metadata):
+            _write_sidecar_metadata(dest, dataclasses.asdict(profile))
         ctx.print(f"saved {out}")
     return out
 

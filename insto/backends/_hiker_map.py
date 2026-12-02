@@ -31,6 +31,13 @@ from datetime import datetime
 from typing import Any
 
 from insto.exceptions import SchemaDrift
+from insto.media_quality import (
+    pick_best_avatar_url,
+    pick_best_image_url,
+    pick_highlight_cover_url,
+    pick_post_media_urls,
+    pick_story_media_url,
+)
 from insto.models import (
     Comment,
     Highlight,
@@ -119,28 +126,8 @@ def _mentions(caption: str) -> list[str]:
 
 
 def _post_media_urls(d: dict[str, Any], media_type: str) -> list[str]:
-    """Assemble the media URL list for a Post DTO.
-
-    image  → [thumbnail]
-    video  → [video_url]
-    carousel → one URL per resource (video_url if video, else thumbnail)
-    """
-    if media_type == "image":
-        thumb = d.get("thumbnail_url")
-        return [str(thumb)] if thumb else []
-    if media_type == "video":
-        video = d.get("video_url")
-        return [str(video)] if video else []
-    # carousel
-    urls: list[str] = []
-    for r in d.get("resources") or []:
-        if not isinstance(r, dict):
-            continue
-        if r.get("media_type") == 2 and r.get("video_url"):
-            urls.append(str(r["video_url"]))
-        elif r.get("thumbnail_url"):
-            urls.append(str(r["thumbnail_url"]))
-    return urls
+    """Assemble the highest-resolution media URL list for a Post DTO."""
+    return pick_post_media_urls(d, media_type)
 
 
 # ---- profile / user --------------------------------------------------------
@@ -149,14 +136,14 @@ def _post_media_urls(d: dict[str, Any], media_type: str) -> list[str]:
 def map_profile(d: dict[str, Any]) -> Profile:
     """Map a HikerAPI `user` payload to a `Profile` DTO.
 
-    Required: `pk`, `username`. Avatar URL prefers `_hd` then base.
+    Required: `pk`, `username`. Avatar URL prefers HD variants then base.
     `access` is derived from `is_private`; HikerAPI cannot represent
     `followed` / `blocked`, which are logged-in aiograpi-only states.
     """
     pk = _require(d, "pk", "user")
     username = _require(d, "username", "user")
     is_private = bool(d.get("is_private", False))
-    avatar = d.get("profile_pic_url_hd") or d.get("profile_pic_url")
+    avatar = pick_best_avatar_url(d)
     return Profile(
         pk=str(pk),
         username=str(username),
@@ -208,7 +195,10 @@ def map_post(d: dict[str, Any]) -> Post:
     if media_type is None:
         raise SchemaDrift("media", "media_type")
 
-    caption = str(d.get("caption_text") or "")
+    raw_caption = d.get("caption_text")
+    if raw_caption is None and isinstance(d.get("caption"), dict):
+        raw_caption = d["caption"].get("text")
+    caption = str(raw_caption or "")
     location = d.get("location") if isinstance(d.get("location"), dict) else None
     user = d.get("user") if isinstance(d.get("user"), dict) else None
 
@@ -227,7 +217,7 @@ def map_post(d: dict[str, Any]) -> Post:
         hashtags=_hashtags(caption),
         mentions=_mentions(caption),
         media_urls=_post_media_urls(d, media_type),
-        thumbnail_url=_opt_str(d.get("thumbnail_url")),
+        thumbnail_url=_opt_str(d.get("thumbnail_url")) or pick_best_image_url(d),
         owner_pk=_opt_str(user.get("pk")) if user else None,
         owner_username=_opt_str(user.get("username")) if user else None,
     )
@@ -286,11 +276,7 @@ def map_story(d: dict[str, Any]) -> Story:
         if raw_expiry is not None
         else taken_at + 86400
     )
-    media_url = (
-        (d.get("video_url") if media_type == "video" else d.get("thumbnail_url"))
-        or d.get("thumbnail_url")
-        or ""
-    )
+    media_url = pick_story_media_url(d, media_type)
     user = d.get("user") if isinstance(d.get("user"), dict) else None
 
     return Story(
@@ -299,7 +285,7 @@ def map_story(d: dict[str, Any]) -> Story:
         expires_at=expires_at,
         media_type=media_type,  # type: ignore[arg-type]
         media_url=str(media_url),
-        thumbnail_url=_opt_str(d.get("thumbnail_url")),
+        thumbnail_url=_opt_str(d.get("thumbnail_url")) or pick_best_image_url(d),
         owner_pk=_opt_str(user.get("pk")) if user else None,
         owner_username=_opt_str(user.get("username")) if user else None,
     )
@@ -312,20 +298,13 @@ def map_highlight(d: dict[str, Any]) -> Highlight:
     """Map a HikerAPI highlight reel payload to a `Highlight` DTO.
 
     Required: `pk`, `title`. Cover URL is dug out of `cover_media`'s
-    nested `cropped_image_version` (HikerAPI follows Instagram's nested
-    shape) and falls back to direct `cover_url` / `cover_image` keys
-    seen in some endpoints.
+    nested version dicts and falls back to direct `cover_url` /
+    `cover_image` keys seen in some endpoints.
     """
     pk = _require(d, "pk", "highlight")
     title = _require(d, "title", "highlight")
 
-    cover_url: str | None = None
-    cover_media = d.get("cover_media")
-    if isinstance(cover_media, dict):
-        cropped = cover_media.get("cropped_image_version")
-        if isinstance(cropped, dict):
-            cover_url = _opt_str(cropped.get("url"))
-    cover_url = cover_url or _opt_str(d.get("cover_url") or d.get("cover_image"))
+    cover_url = pick_highlight_cover_url(d)
 
     user = d.get("user") if isinstance(d.get("user"), dict) else None
 
@@ -356,16 +335,12 @@ def map_highlight_item(d: dict[str, Any], *, highlight_pk: str) -> HighlightItem
     media_type = _MEDIA_TYPE_STORY.get(int(raw_type))
     if media_type is None:
         raise SchemaDrift("highlight_item", "media_type")
-    media_url = (
-        (d.get("video_url") if media_type == "video" else d.get("thumbnail_url"))
-        or d.get("thumbnail_url")
-        or ""
-    )
+    media_url = pick_story_media_url(d, media_type)
     return HighlightItem(
         pk=str(pk),
         highlight_pk=str(highlight_pk),
         taken_at=taken_at,
         media_type=media_type,  # type: ignore[arg-type]
         media_url=str(media_url),
-        thumbnail_url=_opt_str(d.get("thumbnail_url")),
+        thumbnail_url=_opt_str(d.get("thumbnail_url")) or pick_best_image_url(d),
     )

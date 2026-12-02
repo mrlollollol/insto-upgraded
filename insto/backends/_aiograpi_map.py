@@ -36,6 +36,13 @@ from datetime import datetime
 from typing import Any
 
 from insto.exceptions import SchemaDrift
+from insto.media_quality import (
+    pick_best_avatar_url,
+    pick_best_image_url,
+    pick_highlight_cover_url,
+    pick_post_media_urls,
+    pick_story_media_url,
+)
 from insto.models import (
     Comment,
     DirectMessage,
@@ -144,7 +151,7 @@ def map_profile(user: Any) -> Profile:
     pk = _require(user, "pk", "user")
     username = _require(user, "username", "user")
     is_private = bool(_opt(user, "is_private"))
-    avatar = _opt(user, "profile_pic_url_hd") or _opt(user, "profile_pic_url")
+    avatar = pick_best_avatar_url(user)
     business_category = (
         _opt(user, "category_name")
         or _opt(user, "business_category_name")
@@ -274,43 +281,8 @@ def map_direct_thread(thread: Any) -> DirectThread:
 
 
 def _post_media_urls(media: Any, media_type: str) -> list[str]:
-    """Pick the canonical URL list for a `Media`.
-
-    image  → [highest-res candidate from `image_versions2`]
-    video  → [video_url]
-    carousel → one URL per `Resource`, video preferred when present.
-    """
-    if media_type == "image":
-        ivs = _opt(media, "image_versions2")
-        if ivs is not None:
-            candidates = getattr(ivs, "items", None) or []
-            if candidates:
-                # Pick the largest by width (ig returns multiple sizes).
-                best = max(
-                    candidates,
-                    key=lambda c: getattr(c, "width", 0) or 0,
-                )
-                url = _opt(best, "url")
-                if url:
-                    return [str(url)]
-        thumb = _opt(media, "thumbnail_url")
-        return [str(thumb)] if thumb else []
-    if media_type == "video":
-        video = _opt(media, "video_url")
-        return [str(video)] if video else []
-    # carousel
-    urls: list[str] = []
-    for res in _opt(media, "resources") or []:
-        rtype = _MEDIA_TYPE_POST.get(int(_opt(res, "media_type") or 0))
-        if rtype == "video":
-            v = _opt(res, "video_url")
-            if v:
-                urls.append(str(v))
-                continue
-        thumb = _opt(res, "thumbnail_url")
-        if thumb:
-            urls.append(str(thumb))
-    return urls
+    """Pick the canonical highest-resolution URL list for a `Media`."""
+    return pick_post_media_urls(media, media_type)
 
 
 def map_post(media: Any) -> Post:
@@ -341,7 +313,7 @@ def map_post(media: Any) -> Post:
         hashtags=_hashtags(caption),
         mentions=_mentions(caption),
         media_urls=_post_media_urls(media, media_type),
-        thumbnail_url=_opt_str(_opt(media, "thumbnail_url")),
+        thumbnail_url=_opt_str(_opt(media, "thumbnail_url")) or pick_best_image_url(media),
         owner_pk=_opt_str(_opt(user, "pk")) if user is not None else None,
         owner_username=_opt_str(_opt(user, "username")) if user is not None else None,
     )
@@ -390,11 +362,7 @@ def map_story(story: Any) -> Story:
     media_type = _MEDIA_TYPE_STORY.get(int(raw_type))
     if media_type is None:
         raise SchemaDrift("story", "media_type")
-    media_url = (
-        (_opt(story, "video_url") if media_type == "video" else _opt(story, "thumbnail_url"))
-        or _opt(story, "thumbnail_url")
-        or ""
-    )
+    media_url = pick_story_media_url(story, media_type)
     user = _opt(story, "user")
     return Story(
         pk=str(pk),
@@ -402,7 +370,7 @@ def map_story(story: Any) -> Story:
         expires_at=taken_at + 86400,
         media_type=media_type,  # type: ignore[arg-type]
         media_url=str(media_url),
-        thumbnail_url=_opt_str(_opt(story, "thumbnail_url")),
+        thumbnail_url=_opt_str(_opt(story, "thumbnail_url")) or pick_best_image_url(story),
         owner_pk=_opt_str(_opt(user, "pk")) if user is not None else None,
         owner_username=_opt_str(_opt(user, "username")) if user is not None else None,
     )
@@ -413,18 +381,8 @@ def map_story(story: Any) -> Story:
 
 def _highlight_cover_url(cover_media: Any) -> str | None:
     """`cover_media` is a `dict` in aiograpi, not a Pydantic model. Walk it
-    defensively for the cropped image URL."""
-    if not isinstance(cover_media, dict):
-        return None
-    cropped = cover_media.get("cropped_image_version")
-    if isinstance(cropped, dict):
-        url = cropped.get("url")
-        if url:
-            return str(url)
-    direct = cover_media.get("cover_url") or cover_media.get("cover_image")
-    if direct:
-        return str(direct)
-    return None
+    defensively for the highest-resolution cover URL."""
+    return pick_highlight_cover_url({"cover_media": cover_media})
 
 
 def map_highlight(highlight: Any) -> Highlight:
@@ -436,7 +394,7 @@ def map_highlight(highlight: Any) -> Highlight:
     return Highlight(
         pk=str(pk),
         title=str(title),
-        cover_url=_highlight_cover_url(_opt(highlight, "cover_media")),
+        cover_url=pick_highlight_cover_url(highlight),
         item_count=int(_opt(highlight, "media_count") or 0),
         owner_pk=_opt_str(_opt(user, "pk")) if user is not None else None,
         owner_username=_opt_str(_opt(user, "username")) if user is not None else None,
@@ -456,18 +414,14 @@ def map_highlight_item(story: Any, *, highlight_pk: str) -> HighlightItem:
     media_type = _MEDIA_TYPE_STORY.get(int(raw_type))
     if media_type is None:
         raise SchemaDrift("highlight_item", "media_type")
-    media_url = (
-        (_opt(story, "video_url") if media_type == "video" else _opt(story, "thumbnail_url"))
-        or _opt(story, "thumbnail_url")
-        or ""
-    )
+    media_url = pick_story_media_url(story, media_type)
     return HighlightItem(
         pk=str(pk),
         highlight_pk=str(highlight_pk),
         taken_at=taken_at,
         media_type=media_type,  # type: ignore[arg-type]
         media_url=str(media_url),
-        thumbnail_url=_opt_str(_opt(story, "thumbnail_url")),
+        thumbnail_url=_opt_str(_opt(story, "thumbnail_url")) or pick_best_image_url(story),
     )
 
 

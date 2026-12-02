@@ -117,6 +117,24 @@ def _build_global_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip confirmation prompts",
     )
+    parser.add_argument(
+        "--hq",
+        action="store_true",
+        default=None,
+        help="upgrade HikerAPI v1 post payloads via v2 for original-resolution media",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        default=None,
+        help="skip downloading media files that already exist on disk",
+    )
+    parser.add_argument(
+        "--save-meta",
+        action="store_true",
+        default=None,
+        help="write .meta.json sidecar metadata beside downloaded media",
+    )
     return parser
 
 
@@ -198,6 +216,21 @@ class CommandContext:
     @property
     def limit(self) -> int | None:
         return getattr(self.args, "limit", None)
+
+    @property
+    def hq(self) -> bool | None:
+        val = getattr(self.args, "hq", None)
+        return True if val is True else None
+
+    @property
+    def skip_existing(self) -> bool | None:
+        val = getattr(self.args, "skip_existing", None)
+        return True if val is True else None
+
+    @property
+    def save_meta(self) -> bool | None:
+        val = getattr(self.args, "save_meta", None)
+        return True if val is True else None
 
     def output_format(self) -> str | None:
         """Return canonical export format: 'json', 'csv', 'maltego', or None."""
@@ -575,6 +608,7 @@ async def download_or_print_url(
     *,
     taken_at: float | int | None = None,
     no_download: bool = False,
+    skip_existing: bool | None = None,
 ) -> Path | None:
     """If `--no-download` is active, print `url` and return `None`.
 
@@ -586,7 +620,12 @@ async def download_or_print_url(
     if no_download:
         print(url)
         return None
-    return await facade._stream(url, dest, taken_at=taken_at)
+    return await facade._stream_or_skip(
+        url,
+        dest,
+        taken_at=taken_at,
+        skip_existing=skip_existing,
+    )
 
 
 __all__ = [
