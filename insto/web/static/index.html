@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>اینستو — پنل تحلیل و دانلود با کیفیت اصلی</title>
+  <link rel="stylesheet" href="./static/app.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Login View -->
+    <main id="login-view" class="auth-shell hidden">
+      <section class="auth-card">
+        <div class="brand-row">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="5"></rect>
+              <circle cx="12" cy="12" r="4"></circle>
+              <circle cx="17.5" cy="6.5" r="1"></circle>
+            </svg>
+          </span>
+          <div>
+            <h1>پنل اختصاصی اینستو</h1>
+            <p class="muted-text">تحلیل پیج و دانلود مدیا با کیفیت اصلی</p>
+          </div>
+        </div>
+        <form id="login-form" class="stack">
+          <label class="field-label" for="login-password">رمز عبور پنل</label>
+          <input id="login-password" type="password" class="input" placeholder="رمز عبور را وارد کنید..." autocomplete="current-password" required />
+          <div id="login-error" class="alert alert-error hidden"></div>
+          <button id="login-btn" type="submit" class="btn btn-primary">ورود به پنل</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Dashboard View -->
+    <div id="dashboard-view" class="hidden">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand-row">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="5"></rect>
+                <circle cx="12" cy="12" r="4"></circle>
+                <circle cx="17.5" cy="6.5" r="1"></circle>
+              </svg>
+            </span>
+            <span class="brand-title">اینستو</span>
+            <span id="status-badge" class="badge badge-muted">در حال بررسی...</span>
+          </div>
+          <div class="topbar-meta">
+            <span id="quota-pill" class="meta-pill">سهمیه: —</span>
+            <span id="disk-pill" class="meta-pill">دیسک آزاد: —</span>
+            <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">خروج</button>
+          </div>
+        </div>
+      </header>
+
+      <nav class="tabs-bar" aria-label="بخش‌های اصلی">
+        <button type="button" class="tab-btn active" data-tab="profile">تحلیل پیج</button>
+        <button type="button" class="tab-btn" data-tab="link">دانلود لینک</button>
+        <button type="button" class="tab-btn" data-tab="watches">پایش‌ها</button>
+        <button type="button" class="tab-btn" data-tab="settings">تنظیمات</button>
+      </nav>
+
+      <main class="container">
+        <div id="global-alert" class="alert hidden"></div>
+
+        <!-- Tab 1: Profile & Media -->
+        <section id="tab-profile" class="tab-panel">
+          <form id="profile-search-form" class="search-card">
+            <div class="search-row">
+              <input id="target-username" type="text" class="input ltr-input" placeholder="username (مثلاً natgeo)" required />
+              <button type="submit" class="btn btn-primary" id="search-btn">بررسی پیج</button>
+            </div>
+            <label class="checkbox-row">
+              <input id="hq-toggle" type="checkbox" checked />
+              <span>دریافت بالاترین کیفیت اصلی (نسخه ۲)</span>
+            </label>
+          </form>
+
+          <div id="profile-loading" class="loading-box hidden">در حال واکشی اطلاعات پیج...</div>
+          <div id="profile-empty" class="empty-box">نام کاربری یک پیج را وارد کنید تا پروفایل، پست‌ها، استوری‌ها و هایلایت‌ها نمایش داده شود.</div>
+
+          <div id="profile-result" class="hidden">
+            <article id="profile-card" class="card profile-card"></article>
+
+            <div class="export-bar card">
+              <span class="export-title">خروجی اکسل فارسی (RTL):</span>
+              <div class="export-actions">
+                <button type="button" class="btn btn-outline btn-sm export-btn" data-kind="posts">پست‌ها</button>
+                <button type="button" class="btn btn-outline btn-sm export-btn" data-kind="followers">فالوئرها</button>
+                <button type="button" class="btn btn-outline btn-sm export-btn" data-kind="followings">فالووینگ‌ها</button>
+                <button type="button" class="btn btn-outline btn-sm export-btn" data-kind="hashtags">هشتگ‌ها</button>
+                <button type="button" class="btn btn-outline btn-sm export-btn" data-kind="fans">سوپرفن‌ها</button>
+              </div>
+            </div>
+
+            <div class="subtabs">
+              <button type="button" class="subtab-btn active" data-subtab="posts">پست‌ها</button>
+              <button type="button" class="subtab-btn" data-subtab="stories">استوری‌ها</button>
+              <button type="button" class="subtab-btn" data-subtab="highlights">هایلایت‌ها</button>
+            </div>
+
+            <div id="media-loading" class="loading-box hidden">در حال بارگذاری رسانه‌ها...</div>
+            <div id="media-grid" class="media-grid"></div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Single Post / Reel Downloader -->
+        <section id="tab-link" class="tab-panel hidden">
+          <form id="post-link-form" class="search-card">
+            <label class="field-label" for="post-ref-input">لینک پست، ریلز یا کد کوتاه (Shortcode)</label>
+            <div class="search-row">
+              <input id="post-ref-input" type="text" class="input ltr-input" placeholder="https://www.instagram.com/p/..." required />
+              <button type="submit" class="btn btn-primary" id="link-btn">استخراج فایل</button>
+            </div>
+          </form>
+          <div id="link-loading" class="loading-box hidden">در حال دریافت لینک‌های اصلی...</div>
+          <div id="link-result" class="media-grid"></div>
+        </section>
+
+        <!-- Tab 3: Watches -->
+        <section id="tab-watches" class="tab-panel hidden">
+          <form id="watch-add-form" class="search-card">
+            <div class="search-row">
+              <input id="watch-username" type="text" class="input ltr-input" placeholder="username برای پایش..." required />
+              <select id="watch-interval" class="input select-sm">
+                <option value="300">هر ۵ دقیقه</option>
+                <option value="900">هر ۱۵ دقیقه</option>
+                <option value="1800">هر ۳۰ دقیقه</option>
+                <option value="3600">هر ۱ ساعت</option>
+              </select>
+              <button type="submit" class="btn btn-primary">افزودن</button>
+            </div>
+          </form>
+          <div id="watches-list" class="stack"></div>
+        </section>
+
+        <!-- Tab 4: Settings -->
+        <section id="tab-settings" class="tab-panel hidden">
+          <form id="settings-form" class="card stack">
+            <h2>تنظیمات اتصال به اینستاگرام</h2>
+            <p class="muted-text">توکن‌ها به‌صورت ایمن روی سرور ذخیره می‌شوند و در مرورگر نمایش داده نمی‌شوند.</p>
+            <label class="field-label" for="cfg-backend">سرویس بک‌اند</label>
+            <select id="cfg-backend" class="input">
+              <option value="hikerapi">HikerAPI (پیشنهادی — بدون نیاز به اکانت)</option>
+              <option value="aiograpi">aiograpi (حساب کاربری اینستاگرام)</option>
+            </select>
+
+            <div id="hiker-fields" class="stack">
+              <label class="field-label" for="cfg-hiker-token">توکن HikerAPI (در صورت عدم تغییر خالی بگذارید)</label>
+              <input id="cfg-hiker-token" type="password" class="input ltr-input" placeholder="HikerAPI Token..." />
+              <label class="field-label" for="cfg-hiker-proxy">پروکسی اختیاری</label>
+              <input id="cfg-hiker-proxy" type="text" class="input ltr-input" placeholder="http://user:pass@host:port" />
+            </div>
+
+            <div id="aio-fields" class="stack hidden">
+              <label class="field-label" for="cfg-aio-user">نام کاربری اینستاگرام</label>
+              <input id="cfg-aio-user" type="text" class="input ltr-input" placeholder="username" />
+              <label class="field-label" for="cfg-aio-pass">رمز عبور</label>
+              <input id="cfg-aio-pass" type="password" class="input ltr-input" placeholder="••••••••" />
+              <label class="field-label" for="cfg-aio-totp">کلید ۲ مرحله‌ای (TOTP Seed — اختیاری)</label>
+              <input id="cfg-aio-totp" type="password" class="input ltr-input" placeholder="Base32 TOTP" />
+            </div>
+
+            <label class="checkbox-row">
+              <input id="cfg-hq" type="checkbox" checked />
+              <span>فعال‌سازی پیش‌فرض دانلود با کیفیت اصلی</span>
+            </label>
+
+            <button type="submit" class="btn btn-primary">ذخیره و اتصال مجدد</button>
+          </form>
+        </section>
+      </main>
+    </div>
+
+    <!-- Confirmation Modal -->
+    <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <h3 id="confirm-title">تایید عملیات</h3>
+        <p id="confirm-body" class="muted-text"></p>
+        <div class="modal-actions">
+          <button id="confirm-cancel" type="button" class="btn btn-ghost">انصراف</button>
+          <button id="confirm-ok" type="button" class="btn btn-danger">تایید</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="./static/app.js"></script>
+</body>
+</html>
