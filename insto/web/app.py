@@ -260,6 +260,9 @@ def _is_https_request(request: Request) -> bool:
 
 
 def _cookie_path(request: Request) -> str:
+    prefix = request.headers.get("x-forwarded-prefix", "").rstrip("/")
+    if prefix.startswith("/"):
+        return prefix
     root_path = str(request.scope.get("root_path") or "").rstrip("/")
     return root_path or "/"
 
@@ -363,11 +366,10 @@ def create_app(
         yield
         await runtime.aclose()
 
-    eff_root = root_path if root_path is not None else os.environ.get("INSTO_WEB_ROOT_PATH", "")
+    _ = root_path  # retained for backwards-compatible signature; Nginx strips prefix
     app = FastAPI(
         title="insto Persian Web",
         version=__version__,
-        root_path=eff_root,
         lifespan=lifespan,
     )
     app.state.runtime = runtime

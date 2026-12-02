@@ -105,6 +105,8 @@ def test_web_auth_rate_limit_and_csrf(tmp_path: Path) -> None:
     client, facade, history = _make_test_client(tmp_path)
     try:
         assert client.get("/healthz").status_code == 200
+        assert client.get("/").status_code == 200
+        assert client.get("/static/app.css").status_code == 200
         assert client.get("/api/me").status_code == 401
         assert client.get("/api/profile?username=alice").status_code == 401
 
