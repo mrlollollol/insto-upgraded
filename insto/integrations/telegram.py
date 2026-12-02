@@ -833,6 +833,8 @@ class TelegramBotRunner:
 
 async def _run_bot_main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     cfg = load_config()
     runner = TelegramBotRunner(config=cfg)
     stop_event = asyncio.Event()
