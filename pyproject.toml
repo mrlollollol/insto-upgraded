@@ -54,6 +54,7 @@ docs = [
 [project.scripts]
 insto = "insto.cli:main"
 insto-web = "insto.web.__main__:main"
+insto-bot = "insto.integrations.telegram:main"
 
 [build-system]
 requires = ["hatchling"]
