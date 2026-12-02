@@ -32,6 +32,7 @@ from insto.commands.media import _post_to_flat_row
 from insto.config import (
     BACKEND_AIOGRAPI,
     BACKEND_HIKERAPI,
+    BACKEND_HYBRID,
     Config,
     config_dir,
     config_file_path,
@@ -248,6 +249,13 @@ class TelegramBotRunner:
                 and not (new_cfg.aiograpi_username and new_cfg.aiograpi_password)
             ):
                 self.backend_error = "اطلاعات حساب aiograpi تنظیم نشده است."
+                return None
+            if (
+                os.environ.get("INSTO_BACKEND") != "fake"
+                and new_cfg.backend == BACKEND_HYBRID
+                and not new_cfg.hiker_token
+            ):
+                self.backend_error = "در حالت Hybrid توکن HikerAPI برای فالبک تنظیم نشده است."
                 return None
             try:
                 backend = _build_backend(new_cfg)

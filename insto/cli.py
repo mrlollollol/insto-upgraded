@@ -52,6 +52,8 @@ from insto.commands import (  # noqa: F401  — importing registers all commands
 from insto.config import (
     BACKEND_AIOGRAPI,
     BACKEND_HIKERAPI,
+    BACKEND_HYBRID,
+    BACKEND_WEBSESSION,
     Config,
     config_dir,
     load_config,
@@ -312,6 +314,36 @@ def _build_backend(config: Config) -> Any:
             session_path=config.aiograpi_session_path,
             proxy=config.hiker_proxy,
         )
+    if config.backend == BACKEND_WEBSESSION:
+        return make_backend(
+            BACKEND_WEBSESSION,
+            cookie=config.websession_cookie,
+            proxy=config.hiker_proxy,
+        )
+    if config.backend == BACKEND_HYBRID:
+        has_aio = bool(config.aiograpi_username and config.aiograpi_password)
+        primary = (
+            make_backend(
+                BACKEND_WEBSESSION,
+                cookie=config.websession_cookie,
+                proxy=config.hiker_proxy,
+            )
+            if config.websession_cookie or not has_aio
+            else make_backend(
+                BACKEND_AIOGRAPI,
+                username=config.aiograpi_username,
+                password=config.aiograpi_password,
+                totp_seed=config.aiograpi_totp_seed,
+                session_path=config.aiograpi_session_path,
+                proxy=config.hiker_proxy,
+            )
+        )
+        fallback = make_backend(
+            BACKEND_HIKERAPI,
+            token=config.hiker_token,
+            proxy=config.hiker_proxy,
+        )
+        return make_backend(BACKEND_HYBRID, primary=primary, fallback=fallback)
     return make_backend(
         BACKEND_HIKERAPI,
         token=config.hiker_token,
