@@ -14,7 +14,12 @@ from typing import IO, Any
 
 from rich.table import Table
 
-from insto.commands._base import CommandContext, command, resolve_export_dest
+from insto.commands._base import (
+    CommandContext,
+    command,
+    export_tabular,
+    resolve_export_dest,
+)
 from insto.models import Post, SavedCollection
 from insto.ui.render import render_media_grid
 
@@ -107,12 +112,12 @@ async def collections_cmd(ctx: CommandContext) -> list[SavedCollection]:
     collections = await ctx.facade.saved_collections(limit=count)
     fmt = ctx.output_format()
 
-    if fmt == "csv":
-        ctx.facade.export_csv(
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(
+            ctx,
             [_collection_row(collection) for collection in collections],
             command="collections",
             target=None,
-            dest=_resolve_csv_dest(ctx),
         )
         return collections
 
@@ -145,12 +150,12 @@ async def saved_cmd(ctx: CommandContext) -> list[Post]:
     posts = await ctx.facade.saved_posts(collection=collection, limit=count)
     fmt = ctx.output_format()
 
-    if fmt == "csv":
-        ctx.facade.export_csv(
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(
+            ctx,
             [_post_row(post) for post in posts],
             command="saved",
             target=None,
-            dest=_resolve_csv_dest(ctx),
         )
         return posts
 

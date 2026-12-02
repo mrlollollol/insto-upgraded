@@ -45,6 +45,7 @@ from insto.backends._cdn import (
 )
 from insto.config import Config
 from insto.exceptions import AuthInvalid, BackendError, QuotaExhausted
+from insto.i18n import CalendarKind, Lang
 from insto.models import (
     Comment,
     DirectMessage,
@@ -63,6 +64,7 @@ from insto.service import analytics
 from insto.service.exporter import (
     default_export_path,
     to_csv,
+    to_excel,
     to_json,
     to_maltego_csv,
 )
@@ -536,6 +538,35 @@ class OsintFacade:
             )
         )
         return to_csv(rows, command=command, target=target, dest=target_dest)
+
+    def export_xlsx(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        command: str,
+        target: str | None,
+        dest: Path | IO[bytes] | None = None,
+        lang: Lang | None = None,
+        calendar: CalendarKind | None = None,
+    ) -> Path | None:
+        """Write a styled Excel (.xlsx) workbook. `dest=None` -> default path under `output_dir`."""
+        target_dest = (
+            dest
+            if dest is not None
+            else default_export_path(
+                command=command, target=target, ext="xlsx", output_dir=self.config.output_dir
+            )
+        )
+        eff_lang: Lang = lang if lang is not None else self.config.lang
+        eff_cal: CalendarKind = calendar if calendar is not None else self.config.calendar
+        return to_excel(
+            rows,
+            command=command,
+            target=target,
+            dest=target_dest,
+            lang=eff_lang,
+            calendar=eff_cal,
+        )
 
     def export_maltego(
         self,

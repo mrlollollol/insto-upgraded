@@ -39,6 +39,7 @@ from insto.commands._base import (
     CommandUsageError,
     add_target_arg,
     command,
+    export_tabular,
     resolve_export_dest,
     with_target,
 )
@@ -197,12 +198,12 @@ async def comments_cmd(ctx: CommandContext, username: str) -> list[Comment]:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return comments
-    if fmt == "csv":
-        ctx.facade.export_csv(
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(
+            ctx,
             _comment_rows(comments, post_code_by_pk=post_code_by_pk),
             command="comments",
             target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
         )
         return comments
 
@@ -252,12 +253,12 @@ async def _emit_toplist(
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return result
-    if fmt == "csv":
-        ctx.facade.export_csv(
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(
+            ctx,
             _toplist_rows(result, key_field=key_field),
             command=command_name,
             target=result.target,
-            dest=_resolve_dest(ctx, fmt="csv"),
         )
         return result
     if fmt == "maltego":
@@ -436,13 +437,8 @@ async def fans_cmd(ctx: CommandContext, username: str) -> FansResult:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return result
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _fans_csv_rows(result),
-            command="fans",
-            target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _fans_csv_rows(result), command="fans", target=username)
         return result
     if fmt == "maltego":
         ctx.facade.export_maltego(

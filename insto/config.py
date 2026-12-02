@@ -22,6 +22,7 @@ import tomli_w
 
 from insto._redact import _PROXY_USERINFO_RE, register_secret
 from insto.exceptions import BackendError
+from insto.i18n import CalendarKind, Lang, normalize_lang
 from insto.ui.theme import DEFAULT_THEME_NAME
 
 CONFIG_HOME_ENV = "INSTO_HOME"
@@ -40,6 +41,8 @@ ENV_SKIP_EXISTING = "INSTO_SKIP_EXISTING"
 ENV_SAVE_METADATA = "INSTO_SAVE_METADATA"
 ENV_DOWNLOAD_CONCURRENCY = "INSTO_DOWNLOAD_CONCURRENCY"
 ENV_HQ_UPGRADE = "INSTO_HQ_UPGRADE"
+ENV_LANG = "INSTO_LANG"
+ENV_CALENDAR = "INSTO_CALENDAR"
 BACKEND_HIKERAPI = "hikerapi"
 LEGACY_BACKEND_HIKER = "hiker"
 BACKEND_AIOGRAPI = "aiograpi"
@@ -114,6 +117,8 @@ class Config:
     save_metadata: bool = False
     download_concurrency: int = 3
     hq_media_upgrade: bool = False
+    lang: Lang = "en"
+    calendar: CalendarKind = "gregorian"
 
 
 def _as_bool(value: Any, *, default: bool = False) -> bool:
@@ -261,6 +266,17 @@ def load_config(
     hq_raw, sources["downloads.hq_upgrade"] = _pick(
         cli, "hq_media_upgrade", ENV_HQ_UPGRADE, dl_toml.get("hq_upgrade"), False
     )
+    lang_raw, sources["lang"] = _pick(
+        cli, "lang", ENV_LANG, toml_data.get("lang"), "en"
+    )
+    resolved_lang = normalize_lang(lang_raw, default="en")
+    default_cal: CalendarKind = "jalali" if resolved_lang == "fa" else "gregorian"
+    cal_raw, sources["calendar"] = _pick(
+        cli, "calendar", ENV_CALENDAR, toml_data.get("calendar"), default_cal
+    )
+    resolved_cal: CalendarKind = (
+        "jalali" if str(cal_raw).strip().lower() == "jalali" else "gregorian"
+    )
 
     # Register the resolved token / proxy with the redaction set so any error
     # message that happens to echo them (SDK exception strings, httpx logs,
@@ -296,6 +312,8 @@ def load_config(
         save_metadata=_as_bool(meta_raw, default=False),
         download_concurrency=_as_concurrency(conc_raw, default=3),
         hq_media_upgrade=_as_bool(hq_raw, default=False),
+        lang=resolved_lang,
+        calendar=resolved_cal,
     )
 
 
@@ -358,6 +376,8 @@ def effective_config_report(config: Config) -> list[dict[str, Any]]:
         "downloads.save_metadata": config.save_metadata,
         "downloads.concurrency": config.download_concurrency,
         "downloads.hq_upgrade": config.hq_media_upgrade,
+        "lang": config.lang,
+        "calendar": config.calendar,
     }
     rows: list[dict[str, Any]] = []
     for key, value in snapshot.items():

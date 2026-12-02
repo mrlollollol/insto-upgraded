@@ -40,6 +40,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any
 
+from insto.i18n import CalendarKind, Lang
+from insto.service.excel_exporter import to_xlsx
+
 SCHEMA_VERSION = "insto.v1"
 
 CSV_FLAT_COMMANDS: frozenset[str] = frozenset(
@@ -326,6 +329,32 @@ def _csv_value(value: Any) -> Any:
     # through DictWriter's implicit `str()` — formula-escape it explicitly so
     # adding a new flat-row command can't reopen the CSV-injection hole.
     return _escape_formula(str(value))
+
+
+def to_excel(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    command: str,
+    target: str | None,
+    dest: Path | IO[bytes],
+    lang: Lang = "fa",
+    calendar: CalendarKind = "jalali",
+) -> Path | None:
+    """Write ``rows`` as a styled RTL/LTR Excel (.xlsx) workbook."""
+    if command not in CSV_FLAT_COMMANDS:
+        flat_list = ", ".join(sorted(CSV_FLAT_COMMANDS))
+        raise ValueError(
+            f"/{command} is not a flat-row command and cannot be exported as XLSX; "
+            f"use --json instead. Flat-row commands that support --xlsx: {flat_list}"
+        )
+    return to_xlsx(
+        rows,
+        command=command,
+        target=target,
+        dest=dest,
+        lang=lang,
+        calendar=calendar,
+    )
 
 
 def _write(blob: bytes, dest: Path | IO[bytes]) -> Path | None:

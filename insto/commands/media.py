@@ -26,6 +26,7 @@ from insto.commands._base import (
     add_target_arg,
     command,
     compose_args,
+    export_tabular,
     resolve_export_dest,
     with_target,
 )
@@ -115,15 +116,9 @@ async def _emit_posts(
     tagged still reject `--csv` at the global-flag check.
     """
     fmt = ctx.output_format()
-    if fmt == "csv":
+    if fmt in {"csv", "xlsx"}:
         rows = [_post_to_flat_row(p) for p in posts]
-        dest_arg = ctx.args.csv if ctx.args.csv is not None else ""
-        ctx.facade.export_csv(
-            rows,
-            command=command_name,
-            target=username,
-            dest=resolve_export_dest(dest_arg),
-        )
+        export_tabular(ctx, rows, command=command_name, target=username)
         return posts
 
     if fmt == "json":
@@ -145,7 +140,14 @@ async def _emit_posts(
                 print(url)
         return posts
 
-    ctx.print(render_media_grid(posts, title=title))
+    ctx.print(
+        render_media_grid(
+            posts,
+            title=title,
+            lang=ctx.lang,
+            calendar=ctx.calendar,
+        )
+    )
     saved = await ctx.facade.download_posts_media(
         posts,
         skip_existing=ctx.skip_existing,
@@ -238,7 +240,13 @@ async def highlights_cmd(ctx: CommandContext, username: str) -> Any:
         if not highlights:
             ctx.print(f"@{username} has no highlights")
         else:
-            ctx.print(render_highlights_tree(highlights))
+            ctx.print(
+                render_highlights_tree(
+                    highlights,
+                    lang=ctx.lang,
+                    calendar=ctx.calendar,
+                )
+            )
         return highlights
 
     n = int(ctx.args.download)

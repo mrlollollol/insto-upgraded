@@ -21,6 +21,7 @@ from insto.commands._base import (
     CommandContext,
     CommandUsageError,
     command,
+    export_tabular,
     resolve_export_dest,
 )
 from insto.models import Place, Post
@@ -109,13 +110,8 @@ async def place_cmd(ctx: CommandContext) -> list[Place]:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return places
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _place_rows(places),
-            command="place",
-            target=query,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _place_rows(places), command="place", target=query)
         return places
     if fmt == "maltego":
         ctx.facade.export_maltego(

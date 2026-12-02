@@ -34,6 +34,7 @@ from insto.commands._base import (
     CommandUsageError,
     add_target_arg,
     command,
+    export_tabular,
     resolve_export_dest,
     with_target,
 )
@@ -131,13 +132,8 @@ def _export_users(
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return True
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _user_rows(users),
-            command=command_name,
-            target=target,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _user_rows(users), command=command_name, target=target)
         return True
     if fmt == "maltego":
         ctx.facade.export_maltego(
@@ -321,13 +317,8 @@ async def mutuals_cmd(ctx: CommandContext, username: str) -> MutualsResult:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return result
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _user_rows(result.items),
-            command="mutuals",
-            target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _user_rows(result.items), command="mutuals", target=username)
         return result
     if fmt == "maltego":
         ctx.facade.export_maltego(
@@ -390,13 +381,8 @@ async def intersect_cmd(ctx: CommandContext) -> IntersectionResult:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return result
-    if fmt == "csv":
-        ctx.facade.export_csv(
-            _user_rows(result.items),
-            command="intersect",
-            target=synth_target,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+    if fmt in {"csv", "xlsx"}:
+        export_tabular(ctx, _user_rows(result.items), command="intersect", target=synth_target)
         return result
     if fmt == "maltego":
         ctx.facade.export_maltego(

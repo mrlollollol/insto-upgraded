@@ -26,6 +26,7 @@ from insto.commands._base import (
     CommandUsageError,
     add_target_arg,
     command,
+    export_tabular,
     resolve_export_dest,
     with_target,
 )
@@ -138,15 +139,10 @@ async def recommended_cmd(ctx: CommandContext, username: str) -> list[User]:
             dest=_resolve_dest(ctx, fmt="json"),
         )
         return users
-    if fmt == "csv":
+    if fmt in {"csv", "xlsx"}:
         from insto.commands.network import _user_rows
 
-        ctx.facade.export_csv(
-            _user_rows(users),
-            command="recommended",
-            target=username,
-            dest=_resolve_dest(ctx, fmt="csv"),
-        )
+        export_tabular(ctx, _user_rows(users), command="recommended", target=username)
         return users
     if fmt == "maltego":
         from insto.commands.network import _user_maltego_rows

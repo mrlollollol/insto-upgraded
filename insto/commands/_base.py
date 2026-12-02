@@ -31,6 +31,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
+from insto.i18n import CalendarKind, Lang, normalize_lang
 from insto.service.exporter import CSV_FLAT_COMMANDS, MALTEGO_COMMANDS
 
 if TYPE_CHECKING:  # avoid import cycle at runtime; only used for typing
@@ -89,15 +90,23 @@ def _build_global_parser() -> argparse.ArgumentParser:
         help='write flat CSV to DEST (or "-" for stdout); only on flat-row commands',
     )
     parser.add_argument(
+        "--xlsx",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="DEST",
+        help="write styled RTL/LTR Excel (.xlsx) to DEST; only on flat-row commands",
+    )
+    parser.add_argument(
         "--maltego",
         action="store_true",
         help="alias for --output-format maltego",
     )
     parser.add_argument(
         "--output-format",
-        choices=("json", "csv", "maltego"),
+        choices=("json", "csv", "xlsx", "maltego"),
         default=None,
-        help="explicit output format (overrides --json/--csv)",
+        help="explicit output format (overrides --json/--csv/--xlsx)",
     )
     parser.add_argument(
         "--limit",
@@ -134,6 +143,18 @@ def _build_global_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=None,
         help="write .meta.json sidecar metadata beside downloaded media",
+    )
+    parser.add_argument(
+        "--lang",
+        choices=("en", "fa"),
+        default=None,
+        help="output language (en or fa)",
+    )
+    parser.add_argument(
+        "--calendar",
+        choices=("gregorian", "jalali"),
+        default=None,
+        help="date display calendar (gregorian or jalali)",
     )
     return parser
 
@@ -232,8 +253,27 @@ class CommandContext:
         val = getattr(self.args, "save_meta", None)
         return True if val is True else None
 
+    @property
+    def lang(self) -> Lang:
+        override = getattr(self.args, "lang", None)
+        if override is not None:
+            return normalize_lang(override, default=self.facade.config.lang)
+        return self.facade.config.lang
+
+    @property
+    def calendar(self) -> CalendarKind:
+        cal_override = getattr(self.args, "calendar", None)
+        if cal_override == "jalali":
+            return "jalali"
+        if cal_override == "gregorian":
+            return "gregorian"
+        lang_override = getattr(self.args, "lang", None)
+        if lang_override == "fa":
+            return "jalali"
+        return self.facade.config.calendar
+
     def output_format(self) -> str | None:
-        """Return canonical export format: 'json', 'csv', 'maltego', or None."""
+        """Return canonical export format: 'json', 'csv', 'xlsx', 'maltego', or None."""
         if self.args.output_format:
             return str(self.args.output_format)
         if self.args.maltego:
@@ -242,6 +282,8 @@ class CommandContext:
             return "json"
         if self.args.csv is not None:
             return "csv"
+        if getattr(self.args, "xlsx", None) is not None:
+            return "xlsx"
         return None
 
 
@@ -350,9 +392,14 @@ def command_signature(spec: CommandSpec) -> str:
 
 
 def validate_global_flags(name: str, args: argparse.Namespace) -> None:
-    """Apply mutual-exclusion rules and flat-only CSV / Maltego checks."""
+    """Apply mutual-exclusion rules and flat-only CSV / XLSX / Maltego checks."""
+    xlsx_arg = getattr(args, "xlsx", None)
     if args.json is not None and args.csv is not None:
         raise CommandUsageError("--json and --csv are mutually exclusive; pick one")
+    if args.json is not None and xlsx_arg is not None:
+        raise CommandUsageError("--json and --xlsx are mutually exclusive; pick one")
+    if args.csv is not None and xlsx_arg is not None:
+        raise CommandUsageError("--csv and --xlsx are mutually exclusive; pick one")
     if args.maltego and args.output_format and args.output_format != "maltego":
         raise CommandUsageError(
             "--maltego conflicts with --output-format "
@@ -367,10 +414,13 @@ def validate_global_flags(name: str, args: argparse.Namespace) -> None:
         fmt = "json"
     elif args.csv is not None:
         fmt = "csv"
-    if fmt == "csv" and name not in CSV_FLAT_COMMANDS:
+    elif xlsx_arg is not None:
+        fmt = "xlsx"
+    if fmt in {"csv", "xlsx"} and name not in CSV_FLAT_COMMANDS:
         flat = ", ".join(sorted(CSV_FLAT_COMMANDS))
+        label = fmt.upper()
         raise CommandUsageError(
-            f"/{name} cannot be exported as CSV (output is not flat). "
+            f"/{name} cannot be exported as {label} (output is not flat). "
             f"Use --json instead. Flat-row commands: {flat}"
         )
     # /dossier is a special case: it composes many maltego-eligible
@@ -628,6 +678,34 @@ async def download_or_print_url(
     )
 
 
+def export_tabular(
+    ctx: CommandContext,
+    rows: list[dict[str, Any]],
+    *,
+    command: str,
+    target: str | None,
+) -> Path | None:
+    """Route flat-row exports to CSV or XLSX based on ``ctx.output_format()``."""
+    fmt = ctx.output_format()
+    if fmt == "xlsx":
+        dest_arg = getattr(ctx.args, "xlsx", None)
+        return ctx.facade.export_xlsx(
+            rows,
+            command=command,
+            target=target,
+            dest=resolve_export_dest(dest_arg if dest_arg is not None else ""),
+            lang=ctx.lang,
+            calendar=ctx.calendar,
+        )
+    dest_arg = ctx.args.csv if ctx.args.csv is not None else ""
+    return ctx.facade.export_csv(
+        rows,
+        command=command,
+        target=target,
+        dest=resolve_export_dest(dest_arg),
+    )
+
+
 __all__ = [
     "COMMANDS",
     "ArgsBuilder",
@@ -643,6 +721,7 @@ __all__ = [
     "compose_args",
     "dispatch",
     "download_or_print_url",
+    "export_tabular",
     "global_parser",
     "parse_command_line",
     "resolve_export_dest",
