@@ -431,3 +431,25 @@ def test_config_downloads_env_and_toml(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert cfg.download_concurrency == 6
     assert cfg.hq_media_upgrade is True
     assert isinstance(Profile(pk="1", username="u", access="public"), Profile)
+
+
+def test_pick_best_image_prefers_unscaled_over_p480_or_crop_tie() -> None:
+    from insto.media_quality import pick_best_image_url
+
+    payload = {
+        "image_versions2": {
+            "candidates": [
+                {
+                    "url": "https://cdn.example/img.jpg?stp=dst-jpg_e35_p480x480_tt6",
+                    "width": 0,
+                    "height": 0,
+                },
+                {
+                    "url": "https://cdn.example/img.jpg?stp=dst-jpg_e35_tt6",
+                    "width": 0,
+                    "height": 0,
+                },
+            ]
+        }
+    }
+    assert pick_best_image_url(payload) == "https://cdn.example/img.jpg?stp=dst-jpg_e35_tt6"

@@ -133,9 +133,11 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
     ]
 
     tg_calls: list[tuple[str, dict[str, Any]]] = []
+    tg_raw: list[tuple[str, bytes]] = []
 
     def tg_handler(request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
+        tg_raw.append((method, request.content))
         body: dict[str, Any] = {}
         if request.headers.get("content-type", "").startswith("application/json"):
             body = json.loads(request.content.decode("utf-8"))
@@ -182,8 +184,9 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
         assert any(m == "sendDocument" for m, _ in tg_calls)
         assert any(m == "sendMessage" and "reply_markup" in b for m, b in tg_calls)
 
-        # 4. Direct post URL download (uncompressed document)
+        # 4. Direct post URL download (uncompressed document + direct CDN link)
         tg_calls.clear()
+        tg_raw.clear()
         await runner.process_update(
             {
                 "message": {
@@ -193,6 +196,22 @@ async def test_telegram_bot_auth_commands_media_excel_and_watch_push(
             }
         )
         assert tg_calls[0][0] == "sendDocument"
+        assert b"disable_content_type_detection" in tg_raw[0][1]
+        assert b"https://bota.dohnayeri.ir/insto/dl/" in tg_raw[0][1]
+
+        # 4b. Direct story URL download (/stories/<user>/<pk>/)
+        tg_calls.clear()
+        tg_raw.clear()
+        await runner.process_update(
+            {
+                "message": {
+                    "chat": {"id": 1001},
+                    "text": "https://www.instagram.com/stories/alice/s1/",
+                }
+            }
+        )
+        assert tg_calls[0][0] == "sendDocument"
+        assert b"alice_story_s1" in tg_raw[0][1]
 
         # 5. Oversized >45MB falls back to signed web link
         tg_calls.clear()

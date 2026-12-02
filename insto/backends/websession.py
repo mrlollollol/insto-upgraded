@@ -173,6 +173,23 @@ def shortcode_to_pk(shortcode: str) -> str:
     return str(media_id)
 
 
+def _extract_story_ref(ref: str) -> tuple[str, str | None] | None:
+    cleaned = ref.strip()
+    if not cleaned.startswith(("http://", "https://")):
+        return None
+    parts = [p for p in urllib.parse.urlparse(cleaned).path.split("/") if p]
+    if "stories" not in parts:
+        return None
+    idx = parts.index("stories")
+    if idx + 1 >= len(parts):
+        return None
+    username = parts[idx + 1]
+    if username == "highlights" and idx + 2 < len(parts):
+        return None
+    story_pk = parts[idx + 2] if idx + 2 < len(parts) and parts[idx + 2].isdigit() else None
+    return username, story_pk
+
+
 def _extract_shortcode_from_ref(ref: str) -> str | None:
     cleaned = ref.strip()
     if cleaned.startswith(("http://", "https://")):
@@ -1162,6 +1179,30 @@ class WebSessionBackend(OSINTBackend):
         cleaned = ref.strip()
         if cleaned.isdigit():
             return await self.get_post_v2(cleaned)
+        story_ref = _extract_story_ref(cleaned)
+        if story_ref is not None:
+            username, story_pk = story_ref
+            self._require_session("story_url")
+            user_pk = await self.resolve_target(username)
+            chosen: Story | None = None
+            async for st in self.iter_user_stories(user_pk):
+                if story_pk is None or st.pk == story_pk:
+                    chosen = st
+                    break
+            if chosen is not None:
+                return Post(
+                    pk=chosen.pk,
+                    code=chosen.pk,
+                    taken_at=chosen.taken_at,
+                    media_type=chosen.media_type,
+                    media_urls=[chosen.media_url] if chosen.media_url else [],
+                    thumbnail_url=chosen.thumbnail_url,
+                    owner_pk=user_pk,
+                    owner_username=username,
+                )
+            if story_pk:
+                return await self.get_post_v2(story_pk)
+            raise PostNotFound(ref)
         code = _extract_shortcode_from_ref(cleaned)
         if not code:
             raise PostNotFound(ref)

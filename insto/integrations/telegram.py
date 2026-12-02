@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -59,11 +60,46 @@ from insto.web.security import (
 TELEGRAM_API_BASE = "https://api.telegram.org"
 TELEGRAM_MAX_BYTES = 45 * 1024 * 1024
 _IG_POST_URL_RE = re.compile(
-    r"https?://(?:www\.)?instagram\.com/(?:p|reel|tv)/[A-Za-z0-9_-]+/?",
+    r"https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?",
+    re.IGNORECASE,
+)
+_IG_STORY_URL_RE = re.compile(
+    r"https?://(?:www\.)?instagram\.com/stories/([A-Za-z0-9._]+)(?:/(\d+))?/?",
     re.IGNORECASE,
 )
 _USERNAME_RE = re.compile(r"^@?([A-Za-z0-9._]{1,30})$")
 _logger = logging.getLogger("insto.telegram")
+
+
+def _image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Return ``(width, height)`` for JPEG or PNG bytes when determinable."""
+    if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h = struct.unpack(">II", data[16:24])
+        return (w, h) if w > 0 and h > 0 else None
+    if len(data) >= 4 and data[:3] == b"\xff\xd8\xff":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", data[i + 5 : i + 9])
+                return (w, h) if w > 0 and h > 0 else None
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            seg_len = struct.unpack(">H", data[i + 2 : i + 4])[0]
+            if seg_len < 2:
+                break
+            i += 2 + seg_len
+    return None
+
+
+def _format_size(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.2f} MB"
+    return f"{num_bytes / 1024:.1f} KB"
 
 
 class _ChatAuthStore:
@@ -372,10 +408,10 @@ class TelegramBotRunner:
         caption: str = "",
     ) -> None:
         """Deliver IG CDN media directly to Telegram or fall back to signed web URL if >45 MB."""
+        token = sign_media_token(url, filename=filename, secret=self.web_secret)
+        link = f"{self.config.web_public_url.rstrip('/')}/dl/{token}?download=1"
         fetched = await self._fetch_cdn_bytes(url)
         if fetched is None:
-            token = sign_media_token(url, filename=filename, secret=self.web_secret)
-            link = f"{self.config.web_public_url}/dl/{token}?download=1"
             msg = (
                 f"{caption}\n\n"
                 f"فایل بزرگ‌تر از سقف ۴۵ مگابایت تلگرام است؛ دریافت کیفیت اصلی:\n{link}"
@@ -385,18 +421,38 @@ class TelegramBotRunner:
 
         data_bytes, ext, mime = fetched
         full_name = f"{filename}{ext}"
-        cap = caption[:1000] if caption else ""
+        dims = _image_dimensions(data_bytes)
+        size_lbl = _format_size(len(data_bytes))
+        quality_line = (
+            f"کیفیت اصلی: {dims[0]}×{dims[1]} · {size_lbl}"
+            if dims is not None
+            else f"حجم فایل اصلی: {size_lbl}"
+        )
+        full_cap = f"{caption}\n{quality_line}".strip() if caption else quality_line
+        cap = full_cap[:1000]
+
+        form_data: dict[str, Any] = {"chat_id": str(chat_id), "caption": cap}
+        if self.config.web_public_url.startswith("https://"):
+            form_data["reply_markup"] = json.dumps(
+                {
+                    "inline_keyboard": [
+                        [{"text": "دانلود مستقیم کیفیت اصلی (CDN)", "url": link}]
+                    ]
+                }
+            )
+
         if ext in {".mp4", ".mov"}:
             await self._tg_call(
                 "sendVideo",
-                data={"chat_id": str(chat_id), "caption": cap},
+                data=form_data,
                 files={"video": (full_name, data_bytes, mime)},
             )
         else:
-            # Deliver images as uncompressed documents so Telegram preserves original CDN bytes.
+            # Disable Telegram content-type detection so JPEG bytes stay 100% untouched.
+            form_data["disable_content_type_detection"] = "true"
             await self._tg_call(
                 "sendDocument",
-                data={"chat_id": str(chat_id), "caption": cap},
+                data=form_data,
                 files={"document": (full_name, data_bytes, mime)},
             )
 
@@ -533,6 +589,13 @@ class TelegramBotRunner:
             return
 
         try:
+            story_match = _IG_STORY_URL_RE.search(text)
+            if story_match:
+                uname = _validate_username(story_match.group(1))
+                if uname != "highlights":
+                    await self._send_story_by_link(chat_id, facade, uname, story_match.group(2))
+                    return
+
             url_match = _IG_POST_URL_RE.search(text)
             if url_match:
                 post = await facade.backend.get_post_by_ref(url_match.group(0))
@@ -665,6 +728,30 @@ class TelegramBotRunner:
         for p in posts:
             upgraded = await facade._maybe_upgrade_post(p, upgrade_hq=True)
             await self._send_post(chat_id, upgraded)
+
+    async def _send_story_by_link(
+        self,
+        chat_id: int,
+        facade: OsintFacade,
+        username: str,
+        story_pk: str | None,
+    ) -> None:
+        stories = await facade.user_stories(username)
+        chosen = [s for s in stories if story_pk is None or s.pk == story_pk]
+        if not chosen:
+            await self.send_message(
+                chat_id,
+                f"استوری درخواستی برای @{username} یافت نشد (ممکن است منقضی شده باشد).",
+            )
+            return
+        for s in chosen[:10]:
+            ts_str = format_timestamp(s.taken_at, calendar="jalali", fa_digits=True)
+            await self.send_cdn_media(
+                chat_id,
+                s.media_url,
+                filename=f"{username}_story_{s.pk}",
+                caption=f"استوری @{username} · {ts_str}",
+            )
 
     async def _cmd_stories(self, chat_id: int, facade: OsintFacade, text: str) -> None:
         parts = text.split()
@@ -809,7 +896,11 @@ class TelegramBotRunner:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                _logger.warning("telegram poll error: %s", redact_secrets(str(exc)))
+                _logger.warning(
+                    "telegram poll error: %s: %s",
+                    type(exc).__name__,
+                    redact_secrets(str(exc)),
+                )
                 await asyncio.sleep(3.0)
 
     async def aclose(self) -> None:

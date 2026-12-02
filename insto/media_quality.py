@@ -14,8 +14,18 @@ Provides one uniform selector layer that accepts either raw ``dict`` payloads
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
+
+_RESIZED_STP_RE = re.compile(
+    r"(?:^|[?&/_])(?:stp=[^&]*(?:_[ps]\d+x\d+|c\d+\.\d+\.\d+)|[ps]\d+x\d+/)"
+)
+
+
+def _is_unscaled_url(url: str) -> int:
+    """Return 1 for unscaled/uncropped CDN URLs (e.g. ``dst-jpg_e35_tt6``), else 0."""
+    return 0 if _RESIZED_STP_RE.search(url) else 1
 
 
 def _field(obj: Any, name: str) -> Any:
@@ -52,7 +62,7 @@ def _pick_best_candidate(
     prefer_lowest_type: bool = False,
 ) -> str | None:
     """Pick the URL with highest pixel area (``width * height``) from candidates."""
-    best_score: tuple[int, int, int, int] | None = None
+    best_score: tuple[int, int, int, int, int] | None = None
     best_url: str | None = None
     for item in candidates:
         url: str | None = None
@@ -65,8 +75,9 @@ def _pick_best_candidate(
         width = max(_int_or_zero(_field(item, k)) for k in width_keys)
         height = max(_int_or_zero(_field(item, k)) for k in height_keys)
         area = width * height if (width > 0 and height > 0) else max(width, height)
+        unscaled = _is_unscaled_url(url)
         type_rank = -_int_or_zero(_field(item, "type") or 999) if prefer_lowest_type else 0
-        score = (area, width, height, type_rank)
+        score = (area, width, height, unscaled, type_rank)
         if best_score is None or score > best_score:
             best_score = score
             best_url = url

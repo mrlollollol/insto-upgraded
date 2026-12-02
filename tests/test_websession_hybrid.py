@@ -162,6 +162,12 @@ async def test_websession_authenticated_endpoints_and_hq_mapping() -> None:
         stories = [s async for s in backend.iter_user_stories("42")]
         assert stories[0].media_url == "https://cdn.example/st_hq.jpg"
 
+        story_by_url = await backend.get_post_by_ref(
+            "https://www.instagram.com/stories/alice/701/"
+        )
+        assert story_by_url.pk == "701"
+        assert story_by_url.media_urls == ["https://cdn.example/st_hq.jpg"]
+
         post = await backend.get_post_by_ref("https://www.instagram.com/reel/BA/")
         assert post.media_urls == ["https://cdn.example/vid_1080.mp4"]
 
