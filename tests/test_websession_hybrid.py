@@ -248,9 +248,12 @@ async def test_hybrid_backend_fallback_and_non_fallback() -> None:
         await hybrid.aclose()
 
 
-def test_config_and_build_backend_websession_hybrid(
+async def test_config_and_build_backend_websession_hybrid(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from insto.backends.hybrid import HybridBackend as LiveHybridBackend
+    from insto.backends.websession import WebSessionBackend as LiveWebSessionBackend
+
     monkeypatch.setenv("INSTO_HOME", str(tmp_path))
     monkeypatch.setenv("INSTO_BACKEND", "websession")
     monkeypatch.setenv("INSTO_WEBSESSION_COOKIE", "sessionid=abc")
@@ -258,9 +261,11 @@ def test_config_and_build_backend_websession_hybrid(
     assert cfg.backend == "websession"
     assert cfg.websession_cookie == "sessionid=abc"
     b1 = _build_backend(cfg)
-    assert isinstance(b1, WebSessionBackend)
+    assert isinstance(b1, LiveWebSessionBackend)
+    await b1.aclose()
 
     monkeypatch.setenv("INSTO_BACKEND", "hybrid")
     cfg_hyb = Config(backend="hybrid", hiker_token="tok", websession_cookie="sessionid=abc")
     b2 = _build_backend(cfg_hyb)
-    assert isinstance(b2, HybridBackend)
+    assert isinstance(b2, LiveHybridBackend)
+    await b2.aclose()
