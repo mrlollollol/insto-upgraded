@@ -50,21 +50,23 @@ def _transaction(connection: sqlite3.Connection) -> None:
         raise RuntimeError("watch mutation requires an existing transaction")
 
 
-def _has_slot(connection: sqlite3.Connection) -> bool:
+def _has_slot(connection: sqlite3.Connection, *, max_active: int = ACTIVE_LIMIT) -> bool:
     count = connection.execute("SELECT COUNT(*) FROM watches WHERE status='active'").fetchone()[0]
-    return int(count) < ACTIVE_LIMIT
+    return int(count) < max_active
 
 
 def register_in_transaction(
     connection: sqlite3.Connection,
     user: str,
     interval: int,
+    *,
+    max_active: int = ACTIVE_LIMIT,
 ) -> tuple[RegistrationKind, sqlite3.Row | None]:
     _transaction(connection)
     row = connection.execute(_LEGACY_SELECT + " WHERE user=?", (user,)).fetchone()
     if row is not None and row["status"] == "active":
         return "already_active", row
-    if not _has_slot(connection):
+    if not _has_slot(connection, max_active=max_active):
         return "full", None
     if row is None:
         connection.execute(

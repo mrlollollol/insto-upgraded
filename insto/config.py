@@ -43,6 +43,10 @@ ENV_DOWNLOAD_CONCURRENCY = "INSTO_DOWNLOAD_CONCURRENCY"
 ENV_HQ_UPGRADE = "INSTO_HQ_UPGRADE"
 ENV_LANG = "INSTO_LANG"
 ENV_CALENDAR = "INSTO_CALENDAR"
+ENV_MAX_WATCHES = "INSTO_MAX_WATCHES"
+ENV_TELEGRAM_BOT_TOKEN = "INSTO_TELEGRAM_BOT_TOKEN"
+ENV_TELEGRAM_CHAT_IDS = "INSTO_TELEGRAM_ALLOWED_CHAT_IDS"
+ENV_WEB_PUBLIC_URL = "INSTO_WEB_PUBLIC_URL"
 BACKEND_HIKERAPI = "hikerapi"
 LEGACY_BACKEND_HIKER = "hiker"
 BACKEND_AIOGRAPI = "aiograpi"
@@ -119,6 +123,10 @@ class Config:
     hq_media_upgrade: bool = False
     lang: Lang = "en"
     calendar: CalendarKind = "gregorian"
+    max_watches: int = 10
+    telegram_bot_token: str | None = None
+    telegram_allowed_chat_ids: list[int] = field(default_factory=list)
+    web_public_url: str = "https://bota.dohnayeri.ir/insto"
 
 
 def _as_bool(value: Any, *, default: bool = False) -> bool:
@@ -213,6 +221,12 @@ def load_config(
     aio_toml: dict[str, Any] = raw_aio if isinstance(raw_aio, dict) else {}
     raw_dl = toml_data.get("downloads")
     dl_toml: dict[str, Any] = raw_dl if isinstance(raw_dl, dict) else {}
+    raw_watch = toml_data.get("watch")
+    watch_toml: dict[str, Any] = raw_watch if isinstance(raw_watch, dict) else {}
+    raw_tg = toml_data.get("telegram")
+    tg_toml: dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
+    raw_web = toml_data.get("web")
+    web_toml: dict[str, Any] = raw_web if isinstance(raw_web, dict) else {}
 
     sources: dict[str, Origin] = {}
 
@@ -277,6 +291,44 @@ def load_config(
     resolved_cal: CalendarKind = (
         "jalali" if str(cal_raw).strip().lower() == "jalali" else "gregorian"
     )
+    max_w_raw, sources["watch.max_watches"] = _pick(
+        cli, "max_watches", ENV_MAX_WATCHES, watch_toml.get("max_watches"), 10
+    )
+    try:
+        max_watches = max(1, min(50, int(max_w_raw)))
+    except (TypeError, ValueError):
+        max_watches = 10
+
+    tg_token, sources["telegram.bot_token"] = _pick(
+        cli, "telegram_bot_token", ENV_TELEGRAM_BOT_TOKEN, tg_toml.get("bot_token"), None
+    )
+    tg_chats_raw, sources["telegram.allowed_chat_ids"] = _pick(
+        cli,
+        "telegram_allowed_chat_ids",
+        ENV_TELEGRAM_CHAT_IDS,
+        tg_toml.get("allowed_chat_ids"),
+        [],
+    )
+    tg_chat_ids: list[int] = []
+    if isinstance(tg_chats_raw, str):
+        for part in tg_chats_raw.split(","):
+            s = part.strip()
+            if s.lstrip("-").isdigit():
+                tg_chat_ids.append(int(s))
+    elif isinstance(tg_chats_raw, list):
+        for item in tg_chats_raw:
+            try:
+                tg_chat_ids.append(int(item))
+            except (TypeError, ValueError):
+                continue
+
+    web_pub_raw, sources["web.public_url"] = _pick(
+        cli,
+        "web_public_url",
+        ENV_WEB_PUBLIC_URL,
+        web_toml.get("public_url"),
+        "https://bota.dohnayeri.ir/insto",
+    )
 
     # Register the resolved token / proxy with the redaction set so any error
     # message that happens to echo them (SDK exception strings, httpx logs,
@@ -293,6 +345,8 @@ def load_config(
         register_secret(aio_totp)
     if watch_webhook_url:
         register_secret(watch_webhook_url)
+    if isinstance(tg_token, str):
+        register_secret(tg_token)
 
     return Config(
         hiker_token=token,
@@ -314,6 +368,10 @@ def load_config(
         hq_media_upgrade=_as_bool(hq_raw, default=False),
         lang=resolved_lang,
         calendar=resolved_cal,
+        max_watches=max_watches,
+        telegram_bot_token=tg_token,
+        telegram_allowed_chat_ids=tg_chat_ids,
+        web_public_url=str(web_pub_raw).rstrip("/"),
     )
 
 
@@ -358,7 +416,12 @@ def _redact(value: str) -> str:
 
 def effective_config_report(config: Config) -> list[dict[str, Any]]:
     """Return rows of `{key, value, origin}` for the `/config` command."""
-    redacted_keys = {"hikerapi.token", "aiograpi.password", "aiograpi.totp_seed"}
+    redacted_keys = {
+        "hikerapi.token",
+        "aiograpi.password",
+        "aiograpi.totp_seed",
+        "telegram.bot_token",
+    }
     snapshot: dict[str, Any] = {
         "hikerapi.token": config.hiker_token,
         "hikerapi.proxy": config.hiker_proxy,
@@ -378,6 +441,8 @@ def effective_config_report(config: Config) -> list[dict[str, Any]]:
         "downloads.hq_upgrade": config.hq_media_upgrade,
         "lang": config.lang,
         "calendar": config.calendar,
+        "watch.max_watches": config.max_watches,
+        "telegram.bot_token": config.telegram_bot_token,
     }
     rows: list[dict[str, Any]] = []
     for key, value in snapshot.items():

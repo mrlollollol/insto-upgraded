@@ -44,7 +44,7 @@ from insto.backends._cdn import (
     DEFAULT_BYTE_BUDGET as CDN_PER_RESOURCE_BUDGET,
 )
 from insto.config import Config
-from insto.exceptions import AuthInvalid, BackendError, QuotaExhausted
+from insto.exceptions import AuthInvalid, BackendError, ProfilePrivate, QuotaExhausted
 from insto.i18n import CalendarKind, Lang
 from insto.models import (
     Comment,
@@ -76,6 +76,16 @@ if TYPE_CHECKING:
     from insto.service.watch_daemon import WatchDaemon
 
 WatchRuntimeRole = Literal["oneshot", "repl", "daemon"]
+
+
+@dataclasses.dataclass(slots=True)
+class WatchCheckResult:
+    """Rich watch tick outcome including profile diff, new posts, and new stories."""
+
+    profile: Profile
+    diff: dict[str, Any]
+    new_posts: list[Post] = dataclasses.field(default_factory=list)
+    new_stories: list[Story] = dataclasses.field(default_factory=list)
 
 
 class OsintFacade:
@@ -488,6 +498,56 @@ class OsintFacade:
         diff = self.history.diff(profile.pk, profile)
         await self._persist_snapshot(profile, post_limit=post_limit)
         return diff
+
+    async def watch_check_rich(
+        self,
+        username: str,
+        *,
+        post_limit: int = 12,
+        check_stories: bool = True,
+        upgrade_hq: bool = True,
+    ) -> WatchCheckResult:
+        """Watch tick returning profile diffs plus newly published posts and stories."""
+        profile = await self.profile(username)
+        last = self.history.last_snapshot(profile.pk)
+        diff = self.history.diff(profile.pk, profile)
+
+        posts: list[Post] = []
+        if profile.access != "private":
+            with contextlib.suppress(ProfilePrivate):
+                posts = await self.user_posts(profile.username, limit=post_limit)
+
+        new_posts: list[Post] = []
+        if last is not None and not diff.get("first_seen"):
+            seen_posts = set(last.last_post_pks)
+            candidates = [p for p in posts if p.pk not in seen_posts]
+            if candidates and upgrade_hq:
+                for p in candidates:
+                    new_posts.append(await self._maybe_upgrade_post(p, upgrade_hq=True))
+            else:
+                new_posts = candidates
+
+        snap = self.history.snapshot_from_profile(profile, [p.pk for p in posts])
+        await self.history.add_snapshot_async(snap)
+
+        new_stories: list[Story] = []
+        if check_stories and profile.access != "private":
+            stories: list[Story] = []
+            with contextlib.suppress(ProfilePrivate):
+                stories = await self.user_stories(profile.username)
+            prev_stories = await self.history.seen_story_pks_async(profile.pk)
+            cur_pks = [s.pk for s in stories]
+            if prev_stories is not None:
+                new_stories = [s for s in stories if s.pk not in prev_stories]
+            merged = list(dict.fromkeys([*(prev_stories or ()), *cur_pks]))
+            await self.history.mark_seen_stories_async(profile.pk, merged)
+
+        return WatchCheckResult(
+            profile=profile,
+            diff=diff,
+            new_posts=new_posts,
+            new_stories=new_stories,
+        )
 
     async def _persist_snapshot(self, profile: Profile, *, post_limit: int) -> None:
         posts = await self.user_posts(profile.username, limit=post_limit)

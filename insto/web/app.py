@@ -681,7 +681,11 @@ def create_app(
         if runtime.history is None:
             raise HTTPException(status_code=503, detail="دیتابیس تاریخچه در دسترس نیست.")
         clean = _validate_clean_username(body.username).lower()
-        reg = await runtime.history.register_watch_async(clean, body.interval_seconds)
+        reg = await runtime.history.register_watch_async(
+            clean,
+            body.interval_seconds,
+            max_watches=runtime.config.max_watches,
+        )
         if reg.kind == "full":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

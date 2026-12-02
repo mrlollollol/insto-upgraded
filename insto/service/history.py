@@ -581,7 +581,13 @@ class HistoryStore:
 
     # ------------------------------------------------------------------ watches
 
-    def register_watch(self, user: str, interval_seconds: int) -> WatchRegistration:
+    def register_watch(
+        self,
+        user: str,
+        interval_seconds: int,
+        *,
+        max_watches: int | None = None,
+    ) -> WatchRegistration:
         """Atomically create/reactivate a canonical watch within the global cap."""
         canonical = _canonical_watch_user(user)
         if interval_seconds < 300:
@@ -593,7 +599,13 @@ class HistoryStore:
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
                 try:
-                    kind, row = register_in_transaction(self._conn, canonical, interval_seconds)
+                    kwargs = {"max_active": max_watches} if max_watches is not None else {}
+                    kind, row = register_in_transaction(
+                        self._conn,
+                        canonical,
+                        interval_seconds,
+                        **kwargs,
+                    )
                     result = WatchRegistration(kind, _row_to_watchspec(row) if row else None)
                     self._conn.execute("COMMIT")
                     return result
@@ -603,8 +615,19 @@ class HistoryStore:
 
         return _with_lock_retry(_do)
 
-    async def register_watch_async(self, user: str, interval_seconds: int) -> WatchRegistration:
-        return await asyncio.to_thread(self.register_watch, user, interval_seconds)
+    async def register_watch_async(
+        self,
+        user: str,
+        interval_seconds: int,
+        *,
+        max_watches: int | None = None,
+    ) -> WatchRegistration:
+        return await asyncio.to_thread(
+            self.register_watch,
+            user,
+            interval_seconds,
+            max_watches=max_watches,
+        )
 
     def get_watch(self, user: str) -> WatchSpec | None:
         canonical = _canonical_watch_user(user)
@@ -748,6 +771,43 @@ class HistoryStore:
 
     async def forget_first_check_attempt_async(self, user: str) -> bool:
         return await asyncio.to_thread(self.forget_first_check_attempt, user)
+
+    def seen_story_pks(self, target_pk: str) -> set[str] | None:
+        """Return previously seen story PKs for ``target_pk``, or None if uninitialized."""
+        key = f"watch_stories:{target_pk}"
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM _meta WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            items = json.loads(str(row["value"]))
+        except (TypeError, ValueError):
+            return set()
+        if not isinstance(items, list):
+            return set()
+        return {str(x) for x in items}
+
+    def mark_seen_stories(self, target_pk: str, pks: list[str]) -> None:
+        """Persist seen story PKs for ``target_pk`` (capped to the last 200 PKs)."""
+        key = f"watch_stories:{target_pk}"
+        capped = list(dict.fromkeys(str(p) for p in pks))[-200:]
+        blob = json.dumps(capped)
+
+        def _do() -> None:
+            with self._lock:
+                self._conn.execute(
+                    "INSERT INTO _meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, blob),
+                )
+
+        _with_lock_retry(_do)
+
+    async def seen_story_pks_async(self, target_pk: str) -> set[str] | None:
+        return await asyncio.to_thread(self.seen_story_pks, target_pk)
+
+    async def mark_seen_stories_async(self, target_pk: str, pks: list[str]) -> None:
+        await asyncio.to_thread(self.mark_seen_stories, target_pk, pks)
 
     # ----------------------------------------------------------------- retention
 
