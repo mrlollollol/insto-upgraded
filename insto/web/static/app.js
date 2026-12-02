@@ -439,8 +439,9 @@
 
   function toggleBackendFields() {
     const val = document.getElementById("cfg-backend").value;
-    document.getElementById("hiker-fields").classList.toggle("hidden", val !== "hikerapi");
-    document.getElementById("aio-fields").classList.toggle("hidden", val !== "aiograpi");
+    document.getElementById("hiker-fields").classList.toggle("hidden", val !== "hikerapi" && val !== "hybrid");
+    document.getElementById("websession-fields").classList.toggle("hidden", val !== "websession" && val !== "hybrid");
+    document.getElementById("aio-fields").classList.toggle("hidden", val !== "aiograpi" && val !== "hybrid");
   }
 
   document.getElementById("cfg-backend").addEventListener("change", toggleBackendFields);
@@ -452,6 +453,7 @@
       backend: document.getElementById("cfg-backend").value,
       hiker_token: document.getElementById("cfg-hiker-token").value || null,
       hiker_proxy: document.getElementById("cfg-hiker-proxy").value || null,
+      websession_cookie: document.getElementById("cfg-ws-cookie").value || null,
       aiograpi_username: document.getElementById("cfg-aio-user").value || null,
       aiograpi_password: document.getElementById("cfg-aio-pass").value || null,
       aiograpi_totp_seed: document.getElementById("cfg-aio-totp").value || null,
@@ -467,6 +469,7 @@
             body: JSON.stringify(payload),
           });
           document.getElementById("cfg-hiker-token").value = "";
+          document.getElementById("cfg-ws-cookie").value = "";
           document.getElementById("cfg-aio-pass").value = "";
           document.getElementById("cfg-aio-totp").value = "";
           if (res.backend_ready) {

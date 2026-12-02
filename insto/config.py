@@ -47,9 +47,12 @@ ENV_MAX_WATCHES = "INSTO_MAX_WATCHES"
 ENV_TELEGRAM_BOT_TOKEN = "INSTO_TELEGRAM_BOT_TOKEN"
 ENV_TELEGRAM_CHAT_IDS = "INSTO_TELEGRAM_ALLOWED_CHAT_IDS"
 ENV_WEB_PUBLIC_URL = "INSTO_WEB_PUBLIC_URL"
+ENV_WEBSESSION_COOKIE = "INSTO_WEBSESSION_COOKIE"
 BACKEND_HIKERAPI = "hikerapi"
 LEGACY_BACKEND_HIKER = "hiker"
 BACKEND_AIOGRAPI = "aiograpi"
+BACKEND_WEBSESSION = "websession"
+BACKEND_HYBRID = "hybrid"
 BACKEND_FAKE = "fake"
 HIKERAPI_SECTION = "hikerapi"
 LEGACY_HIKER_SECTION = "hiker"
@@ -127,6 +130,7 @@ class Config:
     telegram_bot_token: str | None = None
     telegram_allowed_chat_ids: list[int] = field(default_factory=list)
     web_public_url: str = "https://bota.dohnayeri.ir/insto"
+    websession_cookie: str | None = None
 
 
 def _as_bool(value: Any, *, default: bool = False) -> bool:
@@ -227,6 +231,8 @@ def load_config(
     tg_toml: dict[str, Any] = raw_tg if isinstance(raw_tg, dict) else {}
     raw_web = toml_data.get("web")
     web_toml: dict[str, Any] = raw_web if isinstance(raw_web, dict) else {}
+    raw_ws = toml_data.get("websession")
+    ws_toml: dict[str, Any] = raw_ws if isinstance(raw_ws, dict) else {}
 
     sources: dict[str, Origin] = {}
 
@@ -329,6 +335,9 @@ def load_config(
         web_toml.get("public_url"),
         "https://bota.dohnayeri.ir/insto",
     )
+    ws_cookie, sources["websession.cookie"] = _pick(
+        cli, "websession_cookie", ENV_WEBSESSION_COOKIE, ws_toml.get("cookie"), None
+    )
 
     # Register the resolved token / proxy with the redaction set so any error
     # message that happens to echo them (SDK exception strings, httpx logs,
@@ -347,6 +356,8 @@ def load_config(
         register_secret(watch_webhook_url)
     if isinstance(tg_token, str):
         register_secret(tg_token)
+    if isinstance(ws_cookie, str):
+        register_secret(ws_cookie)
 
     return Config(
         hiker_token=token,
@@ -372,6 +383,7 @@ def load_config(
         telegram_bot_token=tg_token,
         telegram_allowed_chat_ids=tg_chat_ids,
         web_public_url=str(web_pub_raw).rstrip("/"),
+        websession_cookie=ws_cookie,
     )
 
 
@@ -421,6 +433,7 @@ def effective_config_report(config: Config) -> list[dict[str, Any]]:
         "aiograpi.password",
         "aiograpi.totp_seed",
         "telegram.bot_token",
+        "websession.cookie",
     }
     snapshot: dict[str, Any] = {
         "hikerapi.token": config.hiker_token,
@@ -443,6 +456,7 @@ def effective_config_report(config: Config) -> list[dict[str, Any]]:
         "calendar": config.calendar,
         "watch.max_watches": config.max_watches,
         "telegram.bot_token": config.telegram_bot_token,
+        "websession.cookie": config.websession_cookie,
     }
     rows: list[dict[str, Any]] = []
     for key, value in snapshot.items():

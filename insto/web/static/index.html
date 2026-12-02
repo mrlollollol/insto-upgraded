@@ -144,9 +144,17 @@
             <p class="muted-text">توکن‌ها به‌صورت ایمن روی سرور ذخیره می‌شوند و در مرورگر نمایش داده نمی‌شوند.</p>
             <label class="field-label" for="cfg-backend">سرویس بک‌اند</label>
             <select id="cfg-backend" class="input">
-              <option value="hikerapi">HikerAPI (پیشنهادی — بدون نیاز به اکانت)</option>
+              <option value="hikerapi">HikerAPI (پایدار — بدون نیاز به اکانت)</option>
+              <option value="websession">WebSession مستقل (کوکی مرورگر / Inspect)</option>
               <option value="aiograpi">aiograpi (حساب کاربری اینستاگرام)</option>
+              <option value="hybrid">Hybrid ترکیبی (اول مستقل رایگان، فالبک HikerAPI)</option>
             </select>
+
+            <div id="websession-fields" class="stack hidden">
+              <label class="field-label" for="cfg-ws-cookie">کوکی sessionid یا Cookie کامل از Inspect مرورگر</label>
+              <input id="cfg-ws-cookie" type="password" class="input ltr-input" placeholder="sessionid=... (در صورت عدم تغییر خالی بگذارید)" />
+              <p class="muted-text">در مرورگر روی اینستاگرام کلید F12 → Application → Cookies → sessionid را کپی کنید (بدون ذخیره رمز عبور).</p>
+            </div>
 
             <div id="hiker-fields" class="stack">
               <label class="field-label" for="cfg-hiker-token">توکن HikerAPI (در صورت عدم تغییر خالی بگذارید)</label>

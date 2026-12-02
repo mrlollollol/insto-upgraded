@@ -21,7 +21,14 @@ import os
 from typing import Any
 
 from insto.backends._base import OSINTBackend
-from insto.config import BACKEND_AIOGRAPI, BACKEND_FAKE, BACKEND_HIKERAPI, LEGACY_BACKEND_HIKER
+from insto.config import (
+    BACKEND_AIOGRAPI,
+    BACKEND_FAKE,
+    BACKEND_HIKERAPI,
+    BACKEND_HYBRID,
+    BACKEND_WEBSESSION,
+    LEGACY_BACKEND_HIKER,
+)
 
 BACKEND_OVERRIDE_ENV = "INSTO_BACKEND"
 AIOGRAPI_INSTALL_HINT = (
@@ -47,7 +54,7 @@ def make_backend(name: str, **opts: Any) -> OSINTBackend:
     Raises `ValueError` for unknown backend names.
     """
     override = os.environ.get(BACKEND_OVERRIDE_ENV)
-    if override:
+    if override == BACKEND_FAKE:
         name = override
     if name in {BACKEND_HIKERAPI, LEGACY_BACKEND_HIKER}:
         from insto.backends.hiker import HikerBackend
@@ -67,6 +74,14 @@ def make_backend(name: str, **opts: Any) -> OSINTBackend:
             if missing == "aiograpi" or "aiograpi" in str(exc):
                 raise RuntimeError(AIOGRAPI_INSTALL_HINT) from exc
             raise
+    if name == BACKEND_WEBSESSION:
+        from insto.backends.websession import WebSessionBackend
+
+        return WebSessionBackend(**opts)
+    if name == BACKEND_HYBRID:
+        from insto.backends.hybrid import HybridBackend
+
+        return HybridBackend(**opts)
     if name == BACKEND_FAKE:
         from insto.backends._fake import FakeBackendProd
 

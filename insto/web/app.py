@@ -39,6 +39,8 @@ from insto.commands.media import _post_to_flat_row
 from insto.config import (
     BACKEND_AIOGRAPI,
     BACKEND_HIKERAPI,
+    BACKEND_HYBRID,
+    BACKEND_WEBSESSION,
     Config,
     config_file_path,
     load_config,
@@ -99,6 +101,7 @@ class SettingsBody(BaseModel):
     aiograpi_username: str | None = None
     aiograpi_password: str | None = None
     aiograpi_totp_seed: str | None = None
+    websession_cookie: str | None = None
     hq_media_upgrade: bool = True
 
 
@@ -152,6 +155,13 @@ class _WebRuntime:
             ):
                 self.facade = None
                 self.backend_error = "اطلاعات حساب aiograpi تنظیم نشده است."
+            elif (
+                os.environ.get("INSTO_BACKEND") != "fake"
+                and cfg.backend == BACKEND_HYBRID
+                and not cfg.hiker_token
+            ):
+                self.facade = None
+                self.backend_error = "در حالت ترکیبی (Hybrid) توکن HikerAPI برای فالبک الزامی است."
             else:
                 try:
                     backend = _build_backend(cfg)
@@ -448,6 +458,7 @@ def create_app(
             "watches_count": watches_count,
             "has_hiker_token": bool(runtime.config.hiker_token),
             "has_aiograpi_user": bool(runtime.config.aiograpi_username),
+            "has_websession_cookie": bool(runtime.config.websession_cookie),
             "hq_media_upgrade": runtime.config.hq_media_upgrade,
         }
 
@@ -712,7 +723,12 @@ def create_app(
         _: CsrfDep,
     ) -> dict[str, Any]:
         backend = normalize_backend(body.backend)
-        if backend not in {BACKEND_HIKERAPI, BACKEND_AIOGRAPI}:
+        if backend not in {
+            BACKEND_HIKERAPI,
+            BACKEND_AIOGRAPI,
+            BACKEND_WEBSESSION,
+            BACKEND_HYBRID,
+        }:
             raise HTTPException(status_code=400, detail="بک‌اند نامعتبر است.")
 
         existing = runtime.config
@@ -740,6 +756,11 @@ def create_app(
             body.aiograpi_totp_seed.strip()
             if body.aiograpi_totp_seed and body.aiograpi_totp_seed.strip()
             else existing.aiograpi_totp_seed
+        )
+        ws_cookie = (
+            body.websession_cookie.strip()
+            if body.websession_cookie and body.websession_cookie.strip()
+            else existing.websession_cookie
         )
         payload: dict[str, Any] = {
             "backend": backend,
@@ -776,6 +797,8 @@ def create_app(
             if aio_totp:
                 aio_sec["totp_seed"] = aio_totp
             payload["aiograpi"] = aio_sec
+        if ws_cookie:
+            payload["websession"] = {"cookie": ws_cookie}
 
         write_config(payload)
         new_cfg = load_config()
